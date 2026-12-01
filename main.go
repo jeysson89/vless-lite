@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const version = "1.6.1"
+const version = "1.7.0"
 
 var verbose bool
 var dumpDir string
@@ -79,15 +79,17 @@ type app struct {
 	listBase  string
 	listCache map[string]*listCacheEntry
 
-	tunMu       sync.RWMutex
-	tunnels     []*Tunnel
-	activeID    string
-	auto        bool
-	uciConf     string
-	probeHost   string
-	probeMu     sync.Mutex
-	autoLoopMu  sync.Mutex
-	autoRunning bool
+	tunMu         sync.RWMutex
+	tunnels       []*Tunnel
+	activeID      string
+	auto          bool
+	uciConf       string
+	probeHost     string
+	probeMu       sync.Mutex
+	probeInterval time.Duration
+	probeWake     chan struct{}
+	autoLoopMu    sync.Mutex
+	autoRunning   bool
 
 	updMu sync.Mutex
 	upd   updateState
@@ -395,6 +397,9 @@ func main() {
 		link      = flag.String("link", "", "vless:// URI (or @file with the URI); optional if -uci is set")
 		uciConf   = flag.String("uci", "", "uci config name, e.g. vless, used as source of tunnels (instead of -link)")
 		probeAddr = flag.String("probe", "example.com:80", "host:port to probe tunnels against")
+		probeInt  = flag.Int("probe-interval", 180, "seconds between automatic tunnel probes (30..86400)")
+		monGraph  = flag.String("mon-graph", "1", "collect and show the traffic graph (1/0)")
+		monFlows  = flag.String("mon-flows", "1", "track and show individual connections (1/0)")
 		socks     = flag.String("socks", "127.0.0.1:1080", "SOCKS5 listen address (empty to disable)")
 		redirect  = flag.String("redirect", "", "transparent TCP listen address, e.g. :12345 (needs nft REDIRECT)")
 		test      = flag.String("test", "", "dial host:port through the proxy and print result")
@@ -448,29 +453,31 @@ func main() {
 			}
 		} else if *uciConf != "" {
 			a := &app{
-				linkfile:  *linkfile,
-				mode:      *mode,
-				dnsMode:   *dnsMode,
-				socks:     *socks,
-				redirect:  *redirect,
-				web:       *web,
-				webpass:   *webpass,
-				dnsAddr:   *dns,
-				upstream:  *upstream,
-				tunnelEnd: *tunnel,
-				dohURLs:   splitList(*doh),
-				customDom: *customDom,
-				customIPs: *customIPs,
-				devDirect: *devDirect,
-				devProxy:  *devProxy,
-				drop6:     true,
-				listsDir:  *listsDir,
-				listsConf: *listsConf,
-				listBase:  *listBase,
-				listCache: map[string]*listCacheEntry{},
-				start:     time.Now(),
-				uciConf:   *uciConf,
-				probeHost: *probeAddr,
+				linkfile:      *linkfile,
+				mode:          *mode,
+				dnsMode:       *dnsMode,
+				socks:         *socks,
+				redirect:      *redirect,
+				web:           *web,
+				webpass:       *webpass,
+				dnsAddr:       *dns,
+				upstream:      *upstream,
+				tunnelEnd:     *tunnel,
+				dohURLs:       splitList(*doh),
+				customDom:     *customDom,
+				customIPs:     *customIPs,
+				devDirect:     *devDirect,
+				devProxy:      *devProxy,
+				drop6:         true,
+				listsDir:      *listsDir,
+				listsConf:     *listsConf,
+				listBase:      *listBase,
+				listCache:     map[string]*listCacheEntry{},
+				start:         time.Now(),
+				uciConf:       *uciConf,
+				probeHost:     *probeAddr,
+				probeInterval: probeDuration(*probeInt),
+				probeWake:     make(chan struct{}, 1),
 			}
 			if err := a.loadTunnelsUCI(); err != nil {
 				log.Fatalf("load tunnels UCI: %v", err)
@@ -528,30 +535,32 @@ func main() {
 	}
 
 	a := &app{
-		linkfile:  *linkfile,
-		mode:      *mode,
-		dnsMode:   *dnsMode,
-		socks:     *socks,
-		redirect:  *redirect,
-		web:       *web,
-		webpass:   *webpass,
-		dnsAddr:   *dns,
-		upstream:  *upstream,
-		tunnelEnd: *tunnel,
-		dohURLs:   splitList(*doh),
-		customDom: *customDom,
-		customIPs: *customIPs,
-		devDirect: *devDirect,
-		devProxy:  *devProxy,
-		drop6:     true,
-		listsDir:  *listsDir,
-		listsConf: *listsConf,
-		listBase:  *listBase,
-		listCache: map[string]*listCacheEntry{},
-		start:     time.Now(),
-		uciConf:   *uciConf,
-		probeHost: *probeAddr,
-		mon:       newMonitor(),
+		linkfile:      *linkfile,
+		mode:          *mode,
+		dnsMode:       *dnsMode,
+		socks:         *socks,
+		redirect:      *redirect,
+		web:           *web,
+		webpass:       *webpass,
+		dnsAddr:       *dns,
+		upstream:      *upstream,
+		tunnelEnd:     *tunnel,
+		dohURLs:       splitList(*doh),
+		customDom:     *customDom,
+		customIPs:     *customIPs,
+		devDirect:     *devDirect,
+		devProxy:      *devProxy,
+		drop6:         true,
+		listsDir:      *listsDir,
+		listsConf:     *listsConf,
+		listBase:      *listBase,
+		listCache:     map[string]*listCacheEntry{},
+		start:         time.Now(),
+		uciConf:       *uciConf,
+		probeHost:     *probeAddr,
+		probeInterval: probeDuration(*probeInt),
+		probeWake:     make(chan struct{}, 1),
+		mon:           newMonitor(*monGraph != "0", *monFlows != "0"),
 	}
 
 	go a.mon.run()

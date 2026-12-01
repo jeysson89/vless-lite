@@ -6,12 +6,12 @@
 Бинарник: **8.6 МиБ**; пакет `.apk`/`.ipk` — ~3.2 МБ, после установки во flash
 остаётся ~4.6 МБ.
 
-## Возможности (v1.6)
+## Возможности (v1.7)
 
 ### Туннели и интерфейс
 
 - Несколько туннелей в UCI (`config tunnel`): Reality/Vision, TLS, WS, gRPC и Shadowsocks (AEAD-2017 и SIP022).
-- Выбор активного туннеля вручную без перезапуска прокси; включение автовыбора самого быстрого (параллельные проверки, повтор каждые 3 минуты).
+- Выбор активного туннеля вручную без перезапуска прокси; включение автовыбора самого быстрого (параллельные проверки, настраиваемый интервал — по умолчанию 3 минуты).
 - Нативная страница LuCI с вкладками **Статус / Туннели / Маршрутизация / Мониторинг / Лог**; iframe не используется. Standalone-страницы нет: `:8080` отдаёт только API и `app.js`, корень редиректит в LuCI.
 - Вкладка «Статус» показывает версию приложения, активный туннель и режим, число туннелей (рабочих/всего) и авто-выбор, адрес сервера с задержкой, SOCKS/REDIRECT, политику DNS и загруженные списки с числом доменов.
 - Старый `/etc/vless.link` поддерживается как fallback, если UCI-секций туннелей ещё нет.
@@ -112,8 +112,8 @@ go build -trimpath -ldflags "-s -w" -o vlessclient_mipsle .
 
 | Платформа | Файл | Установка |
 |---|---|---|
-| OpenWrt 24.10 (opkg) | [`vless-lite_1.6.1-r1_mipsel_24kc.ipk`](dist/vless-lite_1.6.1-r1_mipsel_24kc.ipk) | `opkg install vless-lite_*.ipk` |
-| OpenWrt 25 (apk) | [`vless-lite-1.6.1-r1.apk`](dist/vless-lite-1.6.1-r1.apk) | `apk add --allow-untrusted vless-lite-*.apk` |
+| OpenWrt 24.10 (opkg) | [`vless-lite_1.7.0-r1_mipsel_24kc.ipk`](dist/vless-lite_1.7.0-r1_mipsel_24kc.ipk) | `opkg install vless-lite_*.ipk` |
+| OpenWrt 25 (apk) | [`vless-lite-1.7.0-r1.apk`](dist/vless-lite-1.7.0-r1.apk) | `apk add --allow-untrusted vless-lite-*.apk` |
 
 Установка одной командой (сама определяет apk/opkg и качает пакет с одного из
 зеркал, если `github.com` недоступен):
@@ -122,7 +122,7 @@ go build -trimpath -ldflags "-s -w" -o vlessclient_mipsle .
 wget -O - https://raw.githubusercontent.com/jeysson89/vless-lite/main/install.sh | sh
 ```
 
-Параметры установщика: `--version 1.6.1-r1`, `--file /tmp/pkg.apk` (локальный
+Параметры установщика: `--version 1.7.0-r1`, `--file /tmp/pkg.apk` (локальный
 файл), `--uninstall` (удаляет пакет, конфиг `/etc/config/vless` сохраняется).
 
 Пакет содержит демон, `vless-fw`, init-скрипт, пункт меню, ucode-шаблон и
@@ -207,6 +207,9 @@ scp vlessclient_mipsle root@192.168.1.1:/usr/bin/vlessclient
 uci set vless.main.enabled='1'
 uci set vless.main.mode='split'          # off | global | split
 uci set vless.main.dns_mode='doh-all'    # doh-all | doh-listed | router
+uci set vless.main.probe_interval='180'  # интервал автопроверки, секунды
+uci set vless.main.mon_graph='1'         # график трафика в мониторинге
+uci set vless.main.mon_flows='1'         # отслеживание соединений
 uci set vless.main.web=':8080'
 uci set vless.main.webpass=''            # пароль веб-интерфейса (пусто=без пароля)
 uci commit vless
@@ -216,7 +219,7 @@ uci commit vless
 
 ### Туннели в UCI
 
-Источник истины для v1.6 — секции `config tunnel`. Ссылка `vless://` или `ss://` хранится
+Источник истины для v1.7 — секции `config tunnel`. Ссылка `vless://` или `ss://` хранится
 целиком, имя и включение — отдельными опциями. `active` указывает выбранный туннель,
 `auto=1` включает автовыбор самого быстрого.
 
@@ -227,7 +230,7 @@ uci set vless.@tunnel[-1].link='vless://uuid@host:port?security=reality&...#🇩
 uci set vless.@tunnel[-1].enabled='1'
 
 uci set vless.main.active='@tunnel[-1]'  # или имя секции
-uci set vless.main.auto='0'              # 1 — автовыбор каждые 3 минуты
+uci set vless.main.auto='0'              # 1 — автовыбор (интервал задаёт probe_interval)
 uci commit vless
 /etc/init.d/vless restart
 ```
@@ -332,6 +335,11 @@ example.com          # домен и все поддомены
 - таблицу по LAN-устройствам (IP, MAC, имена из DHCP) с суммарным объёмом;
 - таблицу соединений с фильтром по устройству/домену/IP/порту и переключателем
   «только активные».
+
+На вкладке есть два переключателя, которые сохраняются в UCI и применяются сразу:
+«график трафика» (`mon_graph`) и «отслеживание соединений» (`mon_flows`). Если отключить
+соединения, демон не хранит список потоков и имена DNS — остаются только суммарные
+счётчики и устройства.
 
 Данные считаются в памяти демона по байтам проксируемых соединений (`/api/monitor`),
 имена берутся из DHCP и ответов DNS; при перезапуске демона счётчики обнуляются.

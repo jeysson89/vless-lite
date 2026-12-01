@@ -7,6 +7,7 @@ STOP=10
 start_service() {
 	config_load vless
 	local enabled linkfile socks redirect mode dns_mode web webpass dns_upstream dns_tunnel doh
+	local probe_interval mon_graph mon_flows
 	config_get_bool enabled main enabled 0
 	[ "$enabled" = "1" ] || return 0
 
@@ -24,6 +25,9 @@ start_service() {
 	config_get dns_upstream main dns_upstream "1.1.1.1:53"
 	config_get dns_tunnel main dns_tunnel "1.1.1.1:53"
 	config_get doh main doh "https://8.8.8.8/dns-query,https://1.1.1.1/dns-query"
+	config_get probe_interval main probe_interval "180"
+	config_get mon_graph main mon_graph "1"
+	config_get mon_flows main mon_flows "1"
 
 	# UCI `config tunnel` sections are the primary source.
 	# /etc/vless.link is only a fallback for older installations.
@@ -45,6 +49,9 @@ start_service() {
 		-upstream "$dns_upstream" \
 		-tunnel "$dns_tunnel" \
 		-doh "$doh" \
+		-probe-interval "$probe_interval" \
+		-mon-graph "$mon_graph" \
+		-mon-flows "$mon_flows" \
 		-custom-domains /etc/vless/custom-domains \
 		-custom-ips /etc/vless/custom-ips \
 		-devices-direct /etc/vless/devices-direct \

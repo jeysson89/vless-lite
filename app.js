@@ -40,10 +40,10 @@
 			tabs[j].classList.toggle("cbi-tab-disabled", !on);
 		}
 		if (btn) btn.blur();
-		if (name === "tunnels") loadTunnels();
+		if (name === "tunnels") { loadSettings(); loadTunnels(); }
 		if (name === "log") loadLog();
 		if (name === "routing") { loadLists(); loadCustom(); loadDevices(); api("/status").then(fillRouting).catch(function () {}); }
-		if (name === "monitor") { monData = null; loadMonitor(); }
+		if (name === "monitor") { monData = null; loadSettings(); loadMonitor(); }
 	}
 
 	// ---- status -----------------------------------------------------------
@@ -222,6 +222,57 @@
 		if (!btn) return;
 		btn.textContent = "АВТО: " + (autoOn ? "ВКЛ" : "ВЫКЛ");
 		btn.classList.toggle("important", autoOn);
+	}
+
+	// ---- runtime settings (probe interval + monitor toggles) --------------
+	var monGraphOn = true, monFlowsOn = true;
+
+	function applyMonVisibility(graph, flows) {
+		var cw = $("mon-chart-wrap");
+		if (cw) cw.style.display = graph ? "block" : "none";
+		var fc = $("mon-flows-card");
+		if (fc) fc.style.display = flows ? "block" : "none";
+	}
+
+	function loadSettings() {
+		return api("/settings").then(function (s) {
+			if ($("f_probe_interval") && document.activeElement !== $("f_probe_interval"))
+				$("f_probe_interval").value = s.probe_interval;
+			monGraphOn = s.mon_graph !== false;
+			monFlowsOn = s.mon_flows !== false;
+			if ($("mon-graph-on")) $("mon-graph-on").checked = monGraphOn;
+			if ($("mon-flows-on")) $("mon-flows-on").checked = monFlowsOn;
+			applyMonVisibility(monGraphOn, monFlowsOn);
+		}).catch(function () {});
+	}
+
+	function saveProbeInterval() {
+		var input = $("f_probe_interval");
+		if (!input) return;
+		var v = parseInt(input.value, 10);
+		if (!isFinite(v) || v < 30) { msg("probe-msg", "минимум 30 секунд"); return; }
+		if (v > 86400) { msg("probe-msg", "максимум 86400 секунд"); return; }
+		msg("probe-msg", "сохраняю…");
+		post("/settings", { probe_interval: v }).then(function (s) {
+			if (!s.ok) { msg("probe-msg", "ошибка: " + (s.error || "?")); return; }
+			input.value = s.probe_interval;
+			msg("probe-msg", "интервал: " + s.probe_interval + " с");
+		}).catch(function (e) { msg("probe-msg", "ошибка: " + e.message); });
+	}
+
+	function saveMonSettings() {
+		var data = {};
+		if ($("mon-graph-on")) data.mon_graph = $("mon-graph-on").checked ? "1" : "0";
+		if ($("mon-flows-on")) data.mon_flows = $("mon-flows-on").checked ? "1" : "0";
+		msg("mon-settings-msg", "сохраняю…");
+		post("/settings", data).then(function (s) {
+			if (!s.ok) { msg("mon-settings-msg", "ошибка: " + (s.error || "?")); return; }
+			monGraphOn = s.mon_graph !== false;
+			monFlowsOn = s.mon_flows !== false;
+			applyMonVisibility(monGraphOn, monFlowsOn);
+			msg("mon-settings-msg", "сохранено");
+			if (monData) renderMonitor();
+		}).catch(function (e) { msg("mon-settings-msg", "ошибка: " + e.message); });
 	}
 
 	// ---- routing ----------------------------------------------------------
@@ -620,6 +671,11 @@
 	function renderMonitor() {
 		var d = monData;
 		if (!d) return;
+		if (typeof d.mon_graph === "boolean") monGraphOn = d.mon_graph;
+		if (typeof d.mon_flows === "boolean") monFlowsOn = d.mon_flows;
+		if ($("mon-graph-on")) $("mon-graph-on").checked = monGraphOn;
+		if ($("mon-flows-on")) $("mon-flows-on").checked = monFlowsOn;
+		applyMonVisibility(monGraphOn, monFlowsOn);
 		var total = d.total || {}, rate = d.rate || {};
 		msg("mon-summary", d.mode === "off" ? "(туннель выключен)" : "");
 		var tot = $("mon-total");
@@ -629,7 +685,7 @@
 				" · <b>активных соединений:</b> " + (d.conns || 0);
 		}
 		var lg = $("mon-legend");
-		if (lg) {
+		if (lg && monGraphOn) {
 			var peak = 0;
 			(d.series || []).forEach(function (p) { peak = Math.max(peak, p.down || 0, p.up || 0); });
 			lg.innerHTML = "<span style='color:var(--success-color-high)'>■</span> скачивание &nbsp; " +
@@ -638,7 +694,7 @@
 				(peak ? " · пик " + fmtRate(peak) : "") + "</span>";
 		}
 
-		renderChart(d.series);
+		if (monGraphOn) renderChart(d.series);
 
 		// devices
 		var dv = $("mon-devs");
@@ -680,7 +736,7 @@
 		}
 
 		// flows
-		var fv = $("mon-flows");
+		var fv = monFlowsOn ? $("mon-flows") : null;
 		if (fv) {
 			var q = ($("mon-filter") && $("mon-filter").value || "").trim().toLowerCase();
 			var openOnly = $("mon-open-only") && $("mon-open-only").checked;
@@ -755,6 +811,7 @@
 			return api("/status").then(fillRouting);
 		}).catch(function () {});
 		loadTunnels();
+		loadSettings();
 		loadLog();
 		loadCustom();
 		loadDevices();
@@ -786,6 +843,8 @@
 	window.saveDevices = saveDevices;
 	window.loadMonitor = loadMonitor;
 	window.renderMonitor = renderMonitor;
+	window.saveProbeInterval = saveProbeInterval;
+	window.saveMonSettings = saveMonSettings;
 	window.loadLog = loadLog;
 
 	if (document.readyState === "loading")

@@ -40,7 +40,7 @@
 #vless-app h2.fold:hover .ico{color:var(--primary-color-medium)}
 #vless-app h3{font-size:15px;line-height:24px;margin:18px 0 8px}
 #vless-app label{display:block;margin:8px 0 2px;font-size:13px;color:var(--text-color-high)}
-#vless-app input[type=text],#vless-app input[type=password],#vless-app textarea,#vless-app select{width:100%;background:var(--background-color-high);border:1px solid var(--border-color-high);color:var(--text-color-high);border-radius:3px;padding:5px 8px;font:13px var(--font-mono)}
+#vless-app input[type=text],#vless-app input[type=password],#vless-app input[type=number],#vless-app textarea,#vless-app select{width:100%;background:var(--background-color-high);border:1px solid var(--border-color-high);color:var(--text-color-high);border-radius:3px;padding:5px 8px;font:13px var(--font-mono)}
 #vless-app textarea{min-height:64px}
 #vless-app button{background:linear-gradient(var(--primary-color-medium),var(--primary-color-low));color:var(--on-primary-color);border:1px solid var(--primary-color-high);border-radius:4px;padding:5px 14px;font:600 13px var(--font-sans);cursor:pointer;margin:10px 6px 0 0;line-height:1.7em}
 #vless-app button.sec{background:linear-gradient(var(--background-color-high),var(--background-color-low));color:var(--text-color-high);border-color:var(--border-color-high);font-weight:400}
@@ -91,11 +91,18 @@
 <div data-pane="tunnels" style="display:none">
 	<div class="card">
 		<h2>Туннели</h2>
-		<div class="sub">Несколько туннелей и ручной выбор активного. Автовыбор проверяет их каждые 3 минуты.</div>
+		<div class="sub">Несколько туннелей и ручной выбор активного. Автовыбор проверяет их с заданным интервалом.</div>
 		<div>
 			<button class="sec" onclick="probeTunnels()">Проверить все</button>
 			<button class="sec" id="auto-btn" onclick="toggleAuto()">АВТО: ВЫКЛ</button>
 		</div>
+		<label>Интервал автопроверки (секунды)</label>
+		<div>
+			<input type="number" id="f_probe_interval" min="30" max="86400" step="10" value="180" style="max-width:150px">
+			<button class="sec" onclick="saveProbeInterval()">Сохранить интервал</button>
+			<span id="probe-msg" class="sub"></span>
+		</div>
+		<div class="sub">Минимум 30 секунд, максимум 24 часа. Новый интервал применяется сразу, без перезапуска.</div>
 		<div id="tunnels-msg" class="sub"></div>
 		<div id="tun-list"></div>
 
@@ -187,9 +194,20 @@
 <div data-pane="monitor" style="display:none">
 	<div class="card">
 		<h2>Трафик через туннель <span id="mon-summary" class="sub"></span></h2>
+		<div style="margin-bottom:8px">
+			<label class="sub" style="display:inline-block;margin:0 18px 0 0">
+				<input type="checkbox" id="mon-graph-on" onchange="saveMonSettings()"> график трафика
+			</label>
+			<label class="sub" style="display:inline-block;margin:0">
+				<input type="checkbox" id="mon-flows-on" onchange="saveMonSettings()"> отслеживание соединений
+			</label>
+			<span id="mon-settings-msg" class="sub"></span>
+		</div>
 		<div class="sub" id="mon-total">загрузка…</div>
-		<div id="mon-legend" class="sub" style="margin-top:6px"></div>
-		<canvas id="mon-chart" width="860" height="170" style="width:100%;height:170px;margin-top:8px;display:block"></canvas>
+		<div id="mon-chart-wrap">
+			<div id="mon-legend" class="sub" style="margin-top:6px"></div>
+			<canvas id="mon-chart" width="860" height="170" style="width:100%;height:170px;margin-top:8px;display:block"></canvas>
+		</div>
 	</div>
 
 	<div class="card">
@@ -198,7 +216,7 @@
 		<div id="mon-devs">загрузка…</div>
 	</div>
 
-	<div class="card">
+	<div class="card" id="mon-flows-card">
 		<h2>Соединения <span id="mon-flow-summary" class="sub"></span></h2>
 		<input type="text" id="mon-filter" placeholder="фильтр: устройство, домен, IP или порт" style="max-width:340px"
 			oninput="renderMonitor()">

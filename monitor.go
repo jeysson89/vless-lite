@@ -83,17 +83,40 @@ type monitor struct {
 	rateDown  int64
 	seq       uint64
 	lastDev   time.Time
+	graphOn   bool
+	flowsOn   bool
 	once      sync.Once
 }
 
-func newMonitor() *monitor {
+func newMonitor(graphOn, flowsOn bool) *monitor {
 	return &monitor{
-		active: map[*flowStat]struct{}{},
-		devs:   map[string]*devMon{},
-		names:  map[string]string{},
-		hosts:  map[string]string{},
-		macs:   map[string]string{},
+		active:  map[*flowStat]struct{}{},
+		devs:    map[string]*devMon{},
+		names:   map[string]string{},
+		hosts:   map[string]string{},
+		macs:    map[string]string{},
+		graphOn: graphOn,
+		flowsOn: flowsOn,
 	}
+}
+
+func (m *monitor) setGraph(on bool) {
+	m.mu.Lock()
+	m.graphOn = on
+	if !on {
+		m.samples = nil
+	}
+	m.mu.Unlock()
+}
+
+func (m *monitor) setFlows(on bool) {
+	m.mu.Lock()
+	m.flowsOn = on
+	if !on {
+		m.flows = nil
+		m.names = map[string]string{}
+	}
+	m.mu.Unlock()
 }
 
 // run starts the sampling loop (once per process).
@@ -123,7 +146,9 @@ func (m *monitor) begin(client, target string) *flowStat {
 	m.mu.Lock()
 	m.seq++
 	f.ID = m.seq
-	m.flows = append(m.flows, f)
+	if m.flowsOn {
+		m.flows = append(m.flows, f)
+	}
 	m.active[f] = struct{}{}
 	if d := m.devs[client]; d != nil {
 		d.Conns++
@@ -214,9 +239,11 @@ func (m *monitor) tick() {
 		d.RateUp, d.RateDown = 0, 0
 	}
 	m.rateUp, m.rateDown = up/2, down/2 // bytes per second
-	m.samples = append(m.samples, sample{T: time.Now().Unix(), Up: m.rateUp, Down: m.rateDown})
-	if len(m.samples) > monSamples {
-		m.samples = m.samples[len(m.samples)-monSamples:]
+	if m.graphOn {
+		m.samples = append(m.samples, sample{T: time.Now().Unix(), Up: m.rateUp, Down: m.rateDown})
+		if len(m.samples) > monSamples {
+			m.samples = m.samples[len(m.samples)-monSamples:]
+		}
 	}
 	if time.Since(m.lastDev) > 15*time.Second {
 		m.lastDev = time.Now()
@@ -236,6 +263,10 @@ func (m *monitor) noteNames(name string, ips []net.IP) {
 		return
 	}
 	m.mu.Lock()
+	if !m.flowsOn {
+		m.mu.Unlock()
+		return
+	}
 	if len(m.names) > monMaxNames {
 		m.names = map[string]string{}
 	}
@@ -275,18 +306,20 @@ type monDev struct {
 func (a *app) handleMonitor(w http.ResponseWriter, r *http.Request) {
 	m := a.mon
 	if m == nil {
-		jsonOut(w, map[string]any{"mode": a.mode, "series": []sample{}, "devices": []monDev{}, "flows": []monFlow{}})
+		jsonOut(w, map[string]any{"mode": a.mode, "mon_graph": false, "mon_flows": false, "series": []sample{}, "devices": []monDev{}, "flows": []monFlow{}})
 		return
 	}
 	m.mu.Lock()
 	out := map[string]any{
-		"mode":    a.mode,
-		"total":   map[string]int64{"up": m.totalUp, "down": m.totalDown},
-		"rate":    map[string]int64{"up": m.rateUp, "down": m.rateDown},
-		"series":  append([]sample(nil), m.samples...),
-		"devices": []monDev{},
-		"flows":   []monFlow{},
-		"conns":   len(m.active),
+		"mode":      a.mode,
+		"mon_graph": m.graphOn,
+		"mon_flows": m.flowsOn,
+		"total":     map[string]int64{"up": m.totalUp, "down": m.totalDown},
+		"rate":      map[string]int64{"up": m.rateUp, "down": m.rateDown},
+		"series":    append([]sample{}, m.samples...),
+		"devices":   []monDev{},
+		"flows":     []monFlow{},
+		"conns":     len(m.active),
 	}
 	devs := make([]monDev, 0, len(m.devs))
 	for _, d := range m.devs {

@@ -521,7 +521,50 @@ func (a *app) pickBest(items []Tunnel) {
 	}
 }
 
-// startAutoLoop starts the 3-minute probe loop once; it idles while auto is off.
+const (
+	probeIntervalMin = 30 * time.Second
+	probeIntervalMax = 24 * time.Hour
+)
+
+// probeDuration clamps a configured probe interval (seconds) to a sane range.
+func probeDuration(sec int) time.Duration {
+	d := time.Duration(sec) * time.Second
+	if d < probeIntervalMin {
+		d = probeIntervalMin
+	}
+	if d > probeIntervalMax {
+		d = probeIntervalMax
+	}
+	return d
+}
+
+func (a *app) getProbeInterval() time.Duration {
+	a.tunMu.RLock()
+	d := a.probeInterval
+	a.tunMu.RUnlock()
+	if d <= 0 {
+		return 3 * time.Minute
+	}
+	return d
+}
+
+// setProbeInterval changes the auto-probe period and wakes the loop so the new
+// value takes effect immediately.
+func (a *app) setProbeInterval(sec int) time.Duration {
+	d := probeDuration(sec)
+	a.tunMu.Lock()
+	a.probeInterval = d
+	a.tunMu.Unlock()
+	if a.probeWake != nil {
+		select {
+		case a.probeWake <- struct{}{}:
+		default:
+		}
+	}
+	return d
+}
+
+// startAutoLoop starts the probe loop once; it waits for auto to be on.
 func (a *app) startAutoLoop() {
 	a.autoLoopMu.Lock()
 	defer a.autoLoopMu.Unlock()
@@ -530,14 +573,18 @@ func (a *app) startAutoLoop() {
 	}
 	a.autoRunning = true
 	go func() {
-		t := time.NewTicker(3 * time.Minute)
-		defer t.Stop()
-		for range t.C {
-			a.tunMu.RLock()
-			on := a.auto
-			a.tunMu.RUnlock()
-			if on {
-				a.probeAndPick()
+		for {
+			t := time.NewTimer(a.getProbeInterval())
+			select {
+			case <-t.C:
+				a.tunMu.RLock()
+				on := a.auto
+				a.tunMu.RUnlock()
+				if on {
+					a.probeAndPick()
+				}
+			case <-a.probeWake:
+				t.Stop()
 			}
 		}
 	}()

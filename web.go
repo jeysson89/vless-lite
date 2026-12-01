@@ -143,6 +143,7 @@ func (a *app) serveWeb(addr, pass string) error {
 	mux.HandleFunc("/api/tunnels/auto", cors(auth(a.handleAutoToggle)))
 	mux.HandleFunc("/api/tunnels/toggle", cors(auth(a.handleTunnelToggle)))
 	mux.HandleFunc("/api/tunnels/probe", cors(auth(a.handleTunnelProbe)))
+	mux.HandleFunc("/api/settings", cors(auth(a.handleSettings)))
 	mux.HandleFunc("/api/lists", cors(auth(a.handleLists)))
 	mux.HandleFunc("/api/log", cors(auth(a.handleLog)))
 	mux.HandleFunc("/api/save", cors(auth(a.handleSave)))
