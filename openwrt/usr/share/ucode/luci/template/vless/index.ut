@@ -1,5 +1,5 @@
 {#
-	Free World lite v1.5 — native LuCI page.
+	Free World lite v1.6 — native LuCI page.
 	All data comes from the vlessclient API served on the web port (default 8080).
 -#}
 
@@ -80,6 +80,7 @@
 <div data-pane="status">
 	<div class="card">
 		<h2>Статус</h2>
+		<div id="sub" class="sub"></div>
 		<div id="st" class="kv">Загрузка...</div>
 		<button class="sec" onclick="testT()">Проверить туннель</button>
 		<span id="ttest" class="sub"></span>

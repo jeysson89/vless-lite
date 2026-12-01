@@ -131,7 +131,7 @@ func (a *app) serveWeb(addr, pass string) error {
 	mux.HandleFunc("/app.js", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Cache-Control", "no-store")
 		w.Write(appJS)
 	})
 	mux.HandleFunc("/api/status", cors(auth(a.handleStatus)))

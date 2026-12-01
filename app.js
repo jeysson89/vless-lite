@@ -1,4 +1,4 @@
-// Free World lite v1.4 web UI
+// Free World lite v1.6 web UI
 (function () {
 	"use strict";
 
@@ -51,7 +51,7 @@
 		autoOn = !!s.auto;
 		paintAuto();
 		var sub = $("sub");
-		if (sub) sub.textContent = "v" + s.version + " · uptime " + s.uptime + "s · mem " +
+		if (sub) sub.textContent = "uptime " + s.uptime + "s · mem " +
 			s.mem_free_kb + "K · flash " + s.overlay_free_kb + "K";
 
 		var box = $("st");
@@ -62,6 +62,7 @@
 			(dnsMode === "doh-all" ? "DoH для всех DNS-запросов" :
 			(dnsMode === "doh-listed" ? "DoH только для доменов из списков; остальные DNS напрямую" : "системный DNS OpenWrt, локальный DNS отключён"));
 		var h = "";
+		h += "<div><b>Версия приложения:</b> " + s.version + "</div>";
 		h += "<div class='row'><div><b>Туннель:</b> " + (s.active_tunnel || "—") + "</div><div><b>Режим:</b> " + mode + "</div></div>";
 		h += "<div><b>Туннелей:</b> " + s.tunnels_total + " (рабочих: " + s.tunnels_ok + ")" + (s.auto ? " · <b>авто-выбор включён</b>" : "");
 		h += "<div><b>Адрес сервера:</b> " + (s.link || "—") + (s.active_tunnel_ok ? " <span class='on'>● работает, " + s.active_tunnel_latency_ms + " мс</span>" : " <span class='off'>● не проверен/недоступен</span>") + "</div>";
