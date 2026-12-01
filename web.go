@@ -508,9 +508,13 @@ func (a *app) handleCustom(w http.ResponseWriter, r *http.Request) {
 		// Count what was accepted right now and apply in the background: a full
 		// reload re-parses every list and would otherwise block the response
 		// for minutes on this router.
-		cu := a.customRules()
-		n := len(cu.domain) + len(cu.suffix) + len(cu.kw)
-		c := len(cu.cidrv4)
+		// customRules returns nil when both lists are empty; saving an empty form
+		// is valid and must not panic here.
+		n, c := 0, 0
+		if cu := a.customRules(); cu != nil {
+			n = len(cu.domain) + len(cu.suffix) + len(cu.kw)
+			c = len(cu.cidrv4)
+		}
 		go a.reloadLists()
 		jsonOut(w, map[string]any{"ok": true, "domains": n, "cidrs": c})
 	default:
