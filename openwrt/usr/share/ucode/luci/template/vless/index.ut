@@ -221,7 +221,7 @@
 		<input type="text" id="mon-filter" placeholder="фильтр: устройство, домен, IP или порт" style="max-width:340px"
 			oninput="renderMonitor()">
 		<label class="sub" style="display:inline-block;margin-left:12px">
-			<input type="checkbox" id="mon-open-only" onchange="renderMonitor()"> только активные
+			<input type="checkbox" id="mon-open-only" checked onchange="renderMonitor()"> только активные
 		</label>
 		<div id="mon-flows">загрузка…</div>
 		<button class="sec" onclick="loadMonitor()">Обновить</button>
