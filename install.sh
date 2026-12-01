@@ -167,6 +167,7 @@ sleep 1
 /etc/init.d/vless restart >/dev/null 2>&1 || /etc/init.d/vless start >/dev/null 2>&1 || true
 
 LANIP="$(uci -q get network.lan.ipaddr 2>/dev/null || true)"
+LANIP="${LANIP%%/*}"
 [ -n "$LANIP" ] || LANIP="192.168.1.1"
 
 echo

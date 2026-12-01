@@ -225,7 +225,9 @@ uci commit vless
 включить/выключить и запустить проверку всех. Демон запускается с `-uci vless`;
 `/etc/vless.link` остаётся fallback-ом для старых установок.
 
-Проверка через SOCKS: `curl --socks5-hostname 192.168.1.1:1080 https://ifconfig.me/ip`
+Проверка через SOCKS: по умолчанию порт слушает только localhost, поэтому с роутера
+`curl --socks5-hostname 127.0.0.1:1080 https://ifconfig.me/ip`. Для доступа из LAN:
+`uci set vless.main.socks='0.0.0.0:1080'`.
 Страница управления: http://192.168.1.1/cgi-bin/luci/admin/services/Free-World (корень `:8080`
 редиректит туда же).
 
