@@ -287,13 +287,13 @@
 	function fillRouting(s) {
 		if ($("f_mode")) $("f_mode").value = (s.dns_mode === "router" && s.mode === "split") ? "off" : s.mode;
 		var dnsSelect = $("f_dns_mode");
-		if (dnsSelect) dnsSelect.value = s.dns_mode || "doh-all";
+		if (dnsSelect) dnsSelect.value = s.dns_mode || "doh-listed";
 		routingLoaded = true;
 		var box = $("dns-info");
 		if (!box) return;
 		var rdns = (s.router_dns && s.router_dns.length) ? s.router_dns.join(", ") : "роутера";
 		var h = "";
-		var dnsMode = s.dns_mode || "doh-all";
+		var dnsMode = s.dns_mode || "doh-listed";
 		if (dnsMode === "doh-all") {
 			h += "<div><b>Политика:</b> DoH для всех DNS-запросов (" + dnsHosts(s.doh) + "). При сбое DoH запрос завершится ошибкой, без UDP-fallback.</div>";
 			h += "<div><b>Списочные домены:</b> A-ответы DoH маркируются в proxyset и идут через туннель.</div>";
@@ -363,6 +363,49 @@
 		}).catch(function () {
 			// Connection reset by the restart: expected, keep waiting.
 			msg("route-info", "применяю, ждём перезапуск…");
+			return true;
+		}).then(function (ok) {
+			if (ok !== false) waitBack(150, 1);
+		});
+	}
+
+	// Save only the DNS mode; the route mode stays as selected. The backend
+	// re-applies the whole config, so the daemon restarts and the page reloads.
+	function saveDNS() {
+		var dnsMode = $("f_dns_mode").value;
+		var mode = $("f_mode").value;
+		if (!routingLoaded) {
+			msg("dns-msg", "загружаю настройки…");
+			api("/status").then(fillRouting).catch(function () {});
+			return;
+		}
+		// With system DNS (router) there is no local resolver for list routing,
+		// so the backend forces the mode to "off" — mirror that in the button.
+		var sendMode = (dnsMode === "router" && mode === "split") ? "off" : mode;
+		var finished = false;
+		function finish(text) {
+			if (finished) return;
+			finished = true;
+			msg("dns-msg", text);
+		}
+		function waitBack(tries, elapsed) {
+			api("/status").then(function (s) {
+				if (s.dns_mode !== dnsMode) throw new Error("restarting");
+				finish("применено, обновляю страницу…");
+				setTimeout(function () { location.reload(); }, 400);
+			}).catch(function () {
+				if (tries <= 0) { finish("демон не отвечает — откройте вкладку «Лог»"); return; }
+				msg("dns-msg", "применяю, ждём перезапуск… " + elapsed + " с");
+				setTimeout(function () { waitBack(tries - 1, elapsed + 1); }, 1000);
+			});
+		}
+		msg("dns-msg", "сохраняю…");
+		post("/save", { mode: sendMode, dns_mode: dnsMode }).then(function (r) {
+			if (!r.ok) { finish("ошибка: " + (r.error || "?")); return false; }
+			msg("dns-msg", "применяю, ждём перезапуск…");
+			return true;
+		}).catch(function () {
+			msg("dns-msg", "применяю, ждём перезапуск…");
 			return true;
 		}).then(function (ok) {
 			if (ok !== false) waitBack(150, 1);

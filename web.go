@@ -13,8 +13,6 @@ import (
 )
 
 var listTitles = map[string]string{
-	"ru-blocked-all": "RU Blocked (All)", "ru-blocked-rkn": "RU Blocked (RKN)",
-	"ru-blocked-geo": "RU Blocked (Geo)", "ru-only": "RU Only", "ua-blocked": "UA Blocked",
 	"ai": "AI", "chatgpt": "ChatGPT", "claude": "Claude", "cloudflare": "Cloudflare",
 	"digitalocean": "DigitalOcean", "discord": "Discord", "facebook": "Facebook",
 	"gemini": "Gemini", "github": "GitHub", "google-play": "Google Play",
@@ -25,7 +23,6 @@ var listTitles = map[string]string{
 }
 
 var knownLists = []string{
-	"ru-blocked-all", "ru-blocked-rkn", "ru-blocked-geo", "ru-only", "ua-blocked",
 	"ai", "chatgpt", "claude", "cloudflare", "digitalocean", "discord", "facebook",
 	"gemini", "github", "google-play", "hetzner", "instagram", "ovh", "roblox",
 	"spotify", "supercell", "telegram", "tiktok", "twitch", "whatsapp", "x",

@@ -15,7 +15,7 @@ start_service() {
 	config_get socks main socks "127.0.0.1:1080"
 	config_get redirect main redirect ":12345"
 	config_get mode main mode "off"
-	config_get dns_mode main dns_mode "doh-all"
+	config_get dns_mode main dns_mode "doh-listed"
 	# System DNS has no local resolver for list-based routing.
 	if [ "$dns_mode" = "router" ] && [ "$mode" = "split" ]; then
 		mode="off"
@@ -26,8 +26,8 @@ start_service() {
 	config_get dns_tunnel main dns_tunnel "1.1.1.1:53"
 	config_get doh main doh "https://8.8.8.8/dns-query,https://1.1.1.1/dns-query"
 	config_get probe_interval main probe_interval "180"
-	config_get mon_graph main mon_graph "1"
-	config_get mon_flows main mon_flows "1"
+	config_get mon_graph main mon_graph "0"
+	config_get mon_flows main mon_flows "0"
 
 	# UCI `config tunnel` sections are the primary source.
 	# /etc/vless.link is only a fallback for older installations.

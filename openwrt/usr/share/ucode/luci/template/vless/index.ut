@@ -136,6 +136,8 @@
 			<option value="router">Системный DNS OpenWrt (без локального DNS)</option>
 		</select>
 		<div class="sub">В режимах DoH нет отката на обычный UDP: при недоступности DoH запрос завершается ошибкой, чтобы не было утечки DNS провайдеру.</div>
+		<button onclick="saveDNS()">Сохранить DNS</button>
+		<span id="dns-msg" class="sub"></span>
 		<div id="dns-info" class="sub">загрузка…</div>
 	</div>
 

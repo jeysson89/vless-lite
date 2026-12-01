@@ -443,7 +443,14 @@ func probeTunnel(c *Config, target string) (bool, time.Duration, error) {
 	return true, lat, nil
 }
 
-// probeAll measures every enabled tunnel in parallel (limited concurrency).
+// probeBatch is how many tunnels are measured in parallel at once. Probing in
+// small batches (instead of all at once) keeps the router's CPU load low even
+// when there are many tunnels and spreads the work over time.
+const probeBatch = 3
+
+// probeAll measures every enabled tunnel in batches of probeBatch, waits for
+// each batch, then moves on. After all batches finish, every tunnel carries a
+// fresh OK/Latency that pickBest uses to choose the fastest one.
 func (a *app) probeAll() []Tunnel {
 	a.tunMu.RLock()
 	var list []*Tunnel
@@ -454,28 +461,31 @@ func (a *app) probeAll() []Tunnel {
 	}
 	a.tunMu.RUnlock()
 
-	sem := make(chan struct{}, 3)
-	var wg sync.WaitGroup
-	for _, t := range list {
-		wg.Add(1)
-		go func(t *Tunnel) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			ok, lat, err := probeTunnel(t.cfg, a.probeHost)
-			a.tunMu.Lock()
-			t.OK = ok
-			t.Latency = lat.Milliseconds()
-			t.Probed = time.Now().Unix()
-			if err != nil {
-				t.Error = err.Error()
-			} else {
-				t.Error = ""
-			}
-			a.tunMu.Unlock()
-		}(t)
+	for i := 0; i < len(list); i += probeBatch {
+		end := i + probeBatch
+		if end > len(list) {
+			end = len(list)
+		}
+		var wg sync.WaitGroup
+		for _, t := range list[i:end] {
+			wg.Add(1)
+			go func(t *Tunnel) {
+				defer wg.Done()
+				ok, lat, err := probeTunnel(t.cfg, a.probeHost)
+				a.tunMu.Lock()
+				t.OK = ok
+				t.Latency = lat.Milliseconds()
+				t.Probed = time.Now().Unix()
+				if err != nil {
+					t.Error = err.Error()
+				} else {
+					t.Error = ""
+				}
+				a.tunMu.Unlock()
+			}(t)
+		}
+		wg.Wait()
 	}
-	wg.Wait()
 	return a.tunnelItems()
 }
 

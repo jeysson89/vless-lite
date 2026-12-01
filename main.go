@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const version = "1.7.1"
+const version = "1.8.0"
 
 var verbose bool
 var dumpDir string
@@ -398,13 +398,13 @@ func main() {
 		uciConf   = flag.String("uci", "", "uci config name, e.g. vless, used as source of tunnels (instead of -link)")
 		probeAddr = flag.String("probe", "example.com:80", "host:port to probe tunnels against")
 		probeInt  = flag.Int("probe-interval", 180, "seconds between automatic tunnel probes (30..86400)")
-		monGraph  = flag.String("mon-graph", "1", "collect and show the traffic graph (1/0)")
-		monFlows  = flag.String("mon-flows", "1", "track and show individual connections (1/0)")
+		monGraph  = flag.String("mon-graph", "0", "collect and show the traffic graph (1/0)")
+		monFlows  = flag.String("mon-flows", "0", "track and show individual connections (1/0)")
 		socks     = flag.String("socks", "127.0.0.1:1080", "SOCKS5 listen address (empty to disable)")
 		redirect  = flag.String("redirect", "", "transparent TCP listen address, e.g. :12345 (needs nft REDIRECT)")
 		test      = flag.String("test", "", "dial host:port through the proxy and print result")
 		mode      = flag.String("mode", "off", "off | global | split")
-		dnsMode   = flag.String("dns-mode", dnsModeDoHAll, "doh-all | doh-listed | router")
+		dnsMode   = flag.String("dns-mode", dnsModeDoHListed, "doh-all | doh-listed | router")
 		web       = flag.String("web", "", "web UI listen address, e.g. :8080 (empty to disable)")
 		webpass   = flag.String("webpass", "", "web UI password (empty = no auth)")
 		dns       = flag.String("dns", "127.0.0.1:5353", "split-mode DNS proxy listen address")
