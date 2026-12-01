@@ -1,0 +1,7 @@
+#!/bin/sh
+# Free World lite: stop the daemon while its files still exist.
+# Runs as pre-deinstall (apk) and prerm (opkg), including on upgrades.
+
+/etc/init.d/vless stop >/dev/null 2>&1
+/etc/init.d/vless disable >/dev/null 2>&1
+exit 0

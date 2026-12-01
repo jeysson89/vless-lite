@@ -1,0 +1,223 @@
+{#
+	Free World lite v1.4 — native LuCI page.
+	All data comes from the vlessclient API served on the web port (default 8080).
+-#}
+
+{% include('header') %}
+
+{%
+	let web = '8080';
+	try {
+		let v = uci.get('vless', 'main', 'web') || ':8080';
+		web = replace(v, /^.*:/, '');
+	} catch (e) {}
+
+	let host = http.getenv('HTTP_HOST') || '192.168.1.1';
+	host = replace(host, /:\d+$/, '');
+
+	let secure = (http.getenv('HTTPS') == 'on');
+-%}
+
+<h2 name="content">Free World lite</h2>
+
+{% if (secure): %}
+
+<div class="alert-message warning">
+	LuCI открыт по HTTPS, поэтому браузер блокирует HTTP API на порту {{ web }}.
+	Откройте эту же страницу по HTTP:
+	<a href="http://{{ host }}/cgi-bin/luci/admin/services/Free-World">http://{{ host }}/cgi-bin/luci/admin/services/Free-World</a>
+</div>
+
+{% else %}
+
+<style>
+#vless-app{max-width:900px}
+#vless-app .sub{color:var(--text-color-medium);font-size:12px}
+#vless-app .card{background:var(--background-color-high);border:1px solid var(--border-color-low);border-radius:4px;padding:14px 16px;margin-bottom:18px}
+#vless-app h2{font-size:18px;line-height:28px;margin:0 0 10px;color:var(--text-color-high)}
+#vless-app h2.fold{cursor:pointer;user-select:none}
+#vless-app h2.fold .ico{display:inline-block;width:18px;color:var(--primary-color-high)}
+#vless-app h2.fold:hover .ico{color:var(--primary-color-medium)}
+#vless-app h3{font-size:15px;line-height:24px;margin:18px 0 8px}
+#vless-app label{display:block;margin:8px 0 2px;font-size:13px;color:var(--text-color-high)}
+#vless-app input[type=text],#vless-app input[type=password],#vless-app textarea,#vless-app select{width:100%;background:var(--background-color-high);border:1px solid var(--border-color-high);color:var(--text-color-high);border-radius:3px;padding:5px 8px;font:13px var(--font-mono)}
+#vless-app textarea{min-height:64px}
+#vless-app button{background:linear-gradient(var(--primary-color-medium),var(--primary-color-low));color:var(--on-primary-color);border:1px solid var(--primary-color-high);border-radius:4px;padding:5px 14px;font:600 13px var(--font-sans);cursor:pointer;margin:10px 6px 0 0;line-height:1.7em}
+#vless-app button.sec{background:linear-gradient(var(--background-color-high),var(--background-color-low));color:var(--text-color-high);border-color:var(--border-color-high);font-weight:400}
+#vless-app button:hover{text-decoration:none;filter:brightness(1.08)}
+#vless-app button:disabled{opacity:.5}
+#vless-app .row{display:flex;gap:10px;flex-wrap:wrap}
+#vless-app .row>*{flex:1;min-width:150px}
+#vless-app .on{color:var(--success-color-high)}
+#vless-app .off{color:var(--error-color-high)}
+#vless-app table{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px}
+#vless-app th{text-align:left;padding:7px 6px;border-bottom:1px solid var(--border-color-medium);font-weight:700;color:var(--text-color-high)}
+#vless-app td{text-align:left;padding:6px;border-bottom:1px solid var(--border-color-low);vertical-align:middle;color:var(--text-color-high)}
+#vless-app .ol{white-space:pre-wrap;font:12px var(--font-mono);color:var(--text-color-medium);max-height:320px;overflow:auto;background:var(--background-color-low);border:1px solid var(--border-color-low);border-radius:3px;padding:8px}
+#vless-app .kv b{color:var(--primary-color-high)}
+#vless-app .tag{display:inline-block;padding:1px 7px;border-radius:10px;font-size:11px;margin-left:6px;background:var(--background-color-low);color:var(--text-color-medium)}
+#vless-app .tag.ok{background:rgba(var(--success-color-high-rgb),.18);color:var(--success-color-high)}
+#vless-app .tag.bad{background:rgba(var(--error-color-high-rgb),.18);color:var(--error-color-high)}
+#vless-app .tag.disabled{background:var(--background-color-low);color:var(--text-color-medium)}
+#vless-app .pbar{height:8px;border-radius:4px;background:var(--background-color-low);overflow:hidden;border:1px solid var(--border-color-low)}
+#vless-app .pfill{height:100%;width:0;background:var(--primary-color-high);transition:width .25s}
+#vless-app button.important{background:linear-gradient(var(--success-color-high),var(--success-color-medium));border-color:var(--success-color-high);color:#04220f}
+#vless-app .cbi-tabmenu{margin-top:0;margin-bottom:14px}
+#vless-app .cbi-tabmenu li{cursor:pointer}
+</style>
+
+<div id="vless-app">
+
+<ul class="cbi-tabmenu" id="vl-tabs">
+	<li class="cbi-tab" data-tab="status" onclick="switchTab('status',this)"><a href="#" onclick="return false">Статус</a></li>
+	<li class="cbi-tab cbi-tab-disabled" data-tab="tunnels" onclick="switchTab('tunnels',this)"><a href="#" onclick="return false">Туннели</a></li>
+	<li class="cbi-tab cbi-tab-disabled" data-tab="routing" onclick="switchTab('routing',this)"><a href="#" onclick="return false">Маршрутизация</a></li>
+	<li class="cbi-tab cbi-tab-disabled" data-tab="monitor" onclick="switchTab('monitor',this)"><a href="#" onclick="return false">Мониторинг</a></li>
+	<li class="cbi-tab cbi-tab-disabled" data-tab="log" onclick="switchTab('log',this)"><a href="#" onclick="return false">Лог</a></li>
+</ul>
+
+<!-- Статус -->
+<div data-pane="status">
+	<div class="card">
+		<h2>Статус</h2>
+		<div id="st" class="kv">Загрузка...</div>
+		<button class="sec" onclick="testT()">Проверить туннель</button>
+		<span id="ttest" class="sub"></span>
+	</div>
+</div>
+
+<!-- Туннели -->
+<div data-pane="tunnels" style="display:none">
+	<div class="card">
+		<h2>Туннели</h2>
+		<div class="sub">Несколько туннелей и ручной выбор активного. Автовыбор проверяет их каждые 3 минуты.</div>
+		<div>
+			<button class="sec" onclick="probeTunnels()">Проверить все</button>
+			<button class="sec" id="auto-btn" onclick="toggleAuto()">АВТО: ВЫКЛ</button>
+		</div>
+		<div id="tunnels-msg" class="sub"></div>
+		<div id="tun-list"></div>
+
+		<h3>Добавить туннель</h3>
+		<label>Ссылка vless:// или ss://</label>
+		<textarea id="tun-link" placeholder="vless://uuid@host:port?security=reality..."></textarea>
+		<button onclick="addTunnel()">Добавить</button>
+	</div>
+</div>
+
+<!-- Маршрутизация -->
+<div data-pane="routing" style="display:none">
+	<div class="card">
+		<h2>Маршрутизация</h2>
+		<label>Режим</label>
+		<select id="f_mode">
+			<option value="off">Выключен</option>
+			<option value="global">Глобальный (весь трафик)</option>
+			<option value="split">По спискам</option>
+		</select>
+		<button onclick="saveRouting()">Сохранить и применить</button>
+		<span id="route-info" class="sub"></span>
+	</div>
+
+	<div class="card">
+		<h2>DNS</h2>
+		<div id="dns-info" class="sub">загрузка…</div>
+	</div>
+
+	<div class="card">
+		<h2>Свои сайты и IP</h2>
+		<div class="sub">Домены и адреса из этих списков всегда идут через туннель, даже если нет в готовых списках. По одному в строке; <code>#</code> — комментарий.</div>
+		<label>Домены (<code>example.com</code>, <code>*.example.com</code>, <code>*word*</code>)</label>
+		<textarea id="f_custom_dom" placeholder="example.com&#10;*.example.com"></textarea>
+		<label>IP / CIDR (IPv4)</label>
+		<textarea id="f_custom_ips" placeholder="1.2.3.4&#10;10.0.0.0/8"></textarea>
+		<button onclick="saveCustom()">Сохранить</button>
+		<span id="custom-msg" class="sub"></span>
+	</div>
+
+	<div class="card">
+		<h2 class="fold" onclick="toggleFold('lists')"><span class="ico" id="fold-lists-ico">▸</span>Списки (раздельное туннелирование) <span id="lists-summary" class="sub"></span></h2>
+		<div id="fold-lists" style="display:none">
+			<div class="sub">Трафик к включённым спискам идёт через туннель, остальное — напрямую. github.com/ushan0v/forkop-lists</div>
+			<div id="lists"></div>
+			<button onclick="saveLists()">Сохранить списки</button>
+			<button class="sec" onclick="updateLists()">Обновить с GitHub</button>
+			<span id="lists-msg" class="sub"></span>
+			<div id="upd-wrap" style="display:none;margin-top:8px">
+				<div class="pbar"><div class="pfill" id="upd-bar"></div></div>
+				<div id="upd-text" class="sub"></div>
+			</div>
+		</div>
+	</div>
+
+	<div class="card">
+		<h2 class="fold" onclick="toggleFold('devices')"><span class="ico" id="fold-devices-ico">▾</span>Устройства <span id="dev-summary" class="sub"></span></h2>
+		<div id="fold-devices">
+			<div class="sub">Правила по MAC-адресу: устройства из первого списка никогда не попадают в туннель,
+				из второго — всегда идут через него, даже если адреса нет в списках. Работает в режимах
+				«Глобальный» и «По спискам»; при конфликте побеждает «напрямую». Проще всего выбрать
+				устройство из списка ниже, MAC-адреса можно и вписать вручную.</div>
+			<div class="row">
+				<div>
+					<label>Всегда напрямую (через провайдера)</label>
+					<textarea id="f_dev_direct" placeholder="aa:bb:cc:dd:ee:ff"></textarea>
+				</div>
+				<div>
+					<label>Всегда через туннель</label>
+					<textarea id="f_dev_proxy" placeholder="11:22:33:44:55:66"></textarea>
+				</div>
+			</div>
+			<button onclick="saveDevices()">Сохранить и применить</button>
+			<span id="dev-msg" class="sub"></span>
+			<h3>Обнаруженные устройства</h3>
+			<div id="dev-list" class="sub">загрузка…</div>
+		</div>
+	</div>
+</div>
+
+<!-- Мониторинг -->
+<div data-pane="monitor" style="display:none">
+	<div class="card">
+		<h2>Трафик через туннель <span id="mon-summary" class="sub"></span></h2>
+		<div class="sub" id="mon-total">загрузка…</div>
+		<div id="mon-legend" class="sub" style="margin-top:6px"></div>
+		<canvas id="mon-chart" width="860" height="170" style="width:100%;height:170px;margin-top:8px;display:block"></canvas>
+	</div>
+
+	<div class="card">
+		<h2>Устройства <span id="mon-dev-summary" class="sub"></span></h2>
+		<div class="sub">Сколько трафика прошло через туннель по каждому устройству (LAN-IP из DHCP/ARP).</div>
+		<div id="mon-devs">загрузка…</div>
+	</div>
+
+	<div class="card">
+		<h2>Соединения <span id="mon-flow-summary" class="sub"></span></h2>
+		<input type="text" id="mon-filter" placeholder="фильтр: устройство, домен, IP или порт" style="max-width:340px"
+			oninput="renderMonitor()">
+		<label class="sub" style="display:inline-block;margin-left:12px">
+			<input type="checkbox" id="mon-open-only" onchange="renderMonitor()"> только активные
+		</label>
+		<div id="mon-flows">загрузка…</div>
+		<button class="sec" onclick="loadMonitor()">Обновить</button>
+	</div>
+</div>
+
+<!-- Лог -->
+<div data-pane="log" style="display:none">
+	<div class="card">
+		<h2>Лог</h2>
+		<div class="ol" id="log-box">Загрузка...</div>
+		<button class="sec" onclick="loadLog()">Обновить</button>
+	</div>
+</div>
+
+</div>
+
+<script>
+	window.VLESS_API_BASE = 'http://{{ host }}:{{ web }}/api';
+</script>
+<script src="http://{{ host }}:{{ web }}/app.js"></script>
+
+{% endif %}
+
+{% include('footer') %}

@@ -1,0 +1,19 @@
+# Build artefacts
+/vlessclient_mipsle
+/vlessclient
+/vlesslite_test.exe
+/vlesslite_test.exe~
+*.exe
+*.test
+
+# Local logs and scratch files
+*.log
+err.log
+out.log
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+__pycache__/

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Free World lite: drop cached LuCI data after removal.
+
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null
+exit 0

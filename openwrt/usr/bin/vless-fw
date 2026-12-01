@@ -1,0 +1,253 @@
+#!/bin/sh
+# vless-fw up global|split | down
+# Manages the nftables transparent-proxy rules and the dnsmasq DNS forward.
+
+TABLE=vless
+PORT=12345   # must match the -redirect port of the daemon
+HOSTS_CACHE=/tmp/vless-hosts
+DEV_DIRECT=/etc/vless/devices-direct
+DEV_PROXY=/etc/vless/devices-proxy
+LOCK=/tmp/vless-fw.lock
+
+# Serialise runs: an init restart and an "apply devices" click can overlap, and
+# two interleaved delete/add sequences would duplicate the nft rules.
+lock() {
+	i=0
+	while ! mkdir "$LOCK" 2>/dev/null; do
+		i=$((i + 1))
+		if [ $i -gt 50 ]; then
+			rm -rf "$LOCK"
+			i=0
+		fi
+		sleep 0.2
+	done
+	trap 'rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
+}
+
+link=$(cat /etc/vless.link 2>/dev/null)
+link_host=$(printf '%s' "$link" | sed -e 's|^vless://||' -e 's|^[^@]*@||' -e 's|[:?/#].*$||')
+lan_net=$(uci -q get network.lan.ipaddr)
+
+# collect every configured tunnel server; router-local connections to them must
+# stay direct, otherwise dialling a new/active node loops through our own proxy
+# and probes would test "reachable from the current exit" instead of "usable".
+all_hosts() {
+	printf '%s\n' "$link_host"
+	uci -q show vless 2>/dev/null | awk -F'[.=]' '/\.link=/ {print $2}' | while read -r sec; do
+		uci -q get "vless.$sec.link" 2>/dev/null | sed -e 's|^[a-z0-9+.-]*://||' -e 's|^[^@]*@||' -e 's|[:?/#].*$||'
+	done
+}
+
+resolve_hosts() {
+	for h in "$@"; do
+		[ -n "$h" ] || continue
+		# An IP literal in a link must be exempted as is; nslookup on it would
+		# only return a PTR record and the address would be dropped.
+		if printf '%s' "$h" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
+			printf '%s\n' "$h"
+			continue
+		fi
+		nslookup "$h" 2>/dev/null |
+			awk '/^Address: /{print $2} /^Address [0-9]/{print $3}' |
+			grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'
+	done | sort -u
+}
+
+dnsmasq_has_forward() {
+	uci -q get dhcp.@dnsmasq[0].server 2>/dev/null | grep -q '127\.0\.0\.1#5353'
+}
+
+# dnsmasq_apply queues one deferred dnsmasq restart.
+#
+# A restart takes ~4 s on this router and also re-triggers the WAN DHCP client.
+# The init script blocks until vless-fw returns, so a synchronous restart kept
+# the daemon (and therefore the API/UI) down for ~20 s on every mode switch.
+# The restart is deferred and coalesced instead: the stop and start of the
+# service both call this, but only one restart runs, and it uses the final UCI
+# state because the configuration is committed before the delay expires.
+dnsmasq_apply() {
+	date +%s > /tmp/vless-dnsmasq.want
+	if [ -s /tmp/vless-dnsmasq.pid ] && kill -0 "$(cat /tmp/vless-dnsmasq.pid)" 2>/dev/null; then
+		return
+	fi
+	(
+		while :; do
+			want=$(cat /tmp/vless-dnsmasq.want 2>/dev/null)
+			sleep 1
+			[ "$(cat /tmp/vless-dnsmasq.want 2>/dev/null)" = "$want" ] && break
+		done
+		if dnsmasq_has_forward; then
+			# The daemon binds 127.0.0.1:5353 right after vless-fw returns;
+			# do not point dnsmasq at it before it is listening.
+			i=0
+			while [ $i -lt 40 ]; do
+				netstat -lun 2>/dev/null | grep -q ':5353 ' && break
+				sleep 0.25
+				i=$((i + 1))
+			done
+		fi
+		# Restart, then confirm it actually came back. A single failed start
+		# used to leave the whole LAN without DNS (and forced a reboot), so
+		# retry a few times before giving up.
+		n=0
+		while [ $n -lt 5 ]; do
+			/etc/init.d/dnsmasq restart >/dev/null 2>&1
+			sleep 2
+			pgrep dnsmasq >/dev/null 2>&1 && break
+			n=$((n + 1))
+			sleep 2
+		done
+		if pgrep dnsmasq >/dev/null 2>&1; then
+			logger -t vless "vless-fw: dnsmasq up"
+		else
+			logger -t vless "vless-fw: dnsmasq FAILED to start"
+		fi
+		rm -f /tmp/vless-dnsmasq.pid
+	) >/dev/null 2>&1 &
+	echo $! > /tmp/vless-dnsmasq.pid
+}
+
+dnsmasq_up() {
+	# Already pointing at us (e.g. only the device lists changed): nothing to do.
+	if dnsmasq_has_forward && [ "$(uci -q get dhcp.@dnsmasq[0].noresolv)" = "1" ]; then
+		return 0
+	fi
+	uci -q delete dhcp.@dnsmasq[0].server
+	uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#5353'
+	# Ignore the ISP resolvers from /tmp/resolv.conf.auto, otherwise dnsmasq
+	# races our split resolver and leaks/poisons answers for tunneled domains.
+	uci set dhcp.@dnsmasq[0].noresolv='1'
+	uci commit dhcp
+	dnsmasq_apply
+}
+
+dnsmasq_down() {
+	uci -q delete dhcp.@dnsmasq[0].server
+	uci -q delete dhcp.@dnsmasq[0].noresolv
+	uci commit dhcp
+	dnsmasq_apply
+}
+
+down() {
+	nft delete table inet $TABLE 2>/dev/null
+	# Only touch dnsmasq when we actually changed it earlier: a restart costs
+	# several seconds and would otherwise slow every stop/start in global mode.
+	if dnsmasq_has_forward || [ "$(uci -q get dhcp.@dnsmasq[0].noresolv)" = "1" ]; then
+		dnsmasq_down
+	fi
+	logger -t vless "vless-fw: down"
+}
+
+# device_macs prints the valid MACs from a device list file (one per line,
+# '#' starts a comment). Dashes and upper case are accepted; nft wants
+# lower-case colon form.
+device_macs() {
+	[ -s "$1" ] || return 0
+	sed -e 's/#.*//' -e 's/[[:space:]]//g' "$1" 2>/dev/null |
+		tr 'A-Z' 'a-z' | tr '-' ':' |
+		grep -E '^[0-9a-f][0-9a-f](:[0-9a-f][0-9a-f]){5}$' | sort -u
+}
+
+# add_device_rules sets up per-device routing for LAN clients. MACs are matched
+# in `pre` (forwarded traffic): a listed device always bypasses the tunnel, a
+# proxied device always uses it, even when the destination is in no list.
+# If a MAC is in both files, "direct" wins because its rule is added first.
+add_device_rules() {
+	nft "add set inet $TABLE direct_macs { type ether_addr ; }"
+	nft "add set inet $TABLE proxy_macs { type ether_addr ; }"
+	for m in $(device_macs $DEV_DIRECT); do
+		nft add element inet $TABLE direct_macs "{ $m }"
+	done
+	for m in $(device_macs $DEV_PROXY); do
+		nft add element inet $TABLE proxy_macs "{ $m }"
+	done
+	nft add rule inet $TABLE pre ether saddr @direct_macs return
+	nft add rule inet $TABLE pre ether saddr @proxy_macs meta l4proto tcp redirect to :$PORT
+}
+
+# add_exempts: keep node addresses out of the tunnel in both hooks.
+# In `out` this keeps the daemon's own dials (and probes) direct instead of
+# looping through its own transparent proxy; in `pre` it keeps LAN clients that
+# connect to a node IP from being captured by the tunnel.
+#
+# Resolving 12 hostnames with a dead or restarting resolver added ~15 s to every
+# restart, so a previous result is reused and refreshed in the background.
+add_exempts() {
+	cached=""
+	[ -s $HOSTS_CACHE ] && cached=$(grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' $HOSTS_CACHE)
+	ips=$cached
+	if [ -z "$ips" ]; then
+		ips=$(resolve_hosts $(all_hosts))
+		printf '%s\n' $ips > $HOSTS_CACHE 2>/dev/null
+	fi
+	for ip in $ips; do
+		nft add rule inet $TABLE pre ip daddr $ip return
+		nft add rule inet $TABLE out ip daddr $ip return
+	done
+	# refresh the cache without delaying the firewall setup; keep old addresses
+	# too, so a transient DNS failure never drops a node exemption
+	( fresh=$(resolve_hosts $(all_hosts))
+	  [ -n "$fresh" ] && { cat $HOSTS_CACHE 2>/dev/null; printf '%s\n' $fresh; } |
+		grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | sort -u > $HOSTS_CACHE ) >/dev/null 2>&1 &
+	logger -t vless "vless-fw: $1, servers=$(printf '%s ' $ips)"
+}
+
+up_global() {
+	nft delete table inet $TABLE 2>/dev/null
+	nft add table inet $TABLE || exit 1
+	nft "add chain inet $TABLE pre { type nat hook prerouting priority -105 ; policy accept ; }"
+	nft "add chain inet $TABLE out { type nat hook output priority -105 ; policy accept ; }"
+
+	add_exempts global
+
+	nft add rule inet $TABLE pre ip daddr $lan_net return
+	nft add rule inet $TABLE pre ip daddr 127.0.0.0/8 return
+
+	add_device_rules
+
+	nft add rule inet $TABLE pre meta l4proto tcp redirect to :$PORT
+	nft add rule inet $TABLE pre udp dport 443 reject
+
+	nft add rule inet $TABLE out ip daddr $lan_net return
+	nft add rule inet $TABLE out ip daddr 127.0.0.0/8 return
+	nft add rule inet $TABLE out meta l4proto tcp redirect to :$PORT
+	nft add rule inet $TABLE out udp dport 443 reject
+}
+
+up_split() {
+	nft delete table inet $TABLE 2>/dev/null
+	nft add table inet $TABLE || exit 1
+	nft "add set inet $TABLE proxyset { type ipv4_addr ; flags interval ; auto-merge ; }"
+	nft "add chain inet $TABLE pre { type nat hook prerouting priority -105 ; policy accept ; }"
+	nft "add chain inet $TABLE out { type nat hook output priority -105 ; policy accept ; }"
+
+	add_exempts split
+
+	# Never redirect the router's own loopback traffic (avoids loops with a
+	# tunnel exit that lives on this very router, e.g. a local test server).
+	nft add rule inet $TABLE out ip saddr 127.0.0.0/8 return
+
+	nft add rule inet $TABLE pre ip daddr $lan_net return
+	nft add rule inet $TABLE pre ip daddr 127.0.0.0/8 return
+
+	add_device_rules
+
+	# Only IPs in the proxyset are sent to the tunnel; everything else is direct.
+	nft add rule inet $TABLE pre meta l4proto tcp ip daddr @proxyset redirect to :$PORT
+	nft add rule inet $TABLE out meta l4proto tcp ip daddr @proxyset redirect to :$PORT
+	nft add rule inet $TABLE pre udp dport 53 accept
+	dnsmasq_up
+	logger -t vless "vless-fw: split, dnsmasq forward set (deferred)"
+}
+
+case "$1" in
+	up)
+		lock
+		case "$2" in
+			global) up_global ;;
+			split) up_split ;;
+			*) echo "usage: $0 up global|split|down"; exit 2 ;;
+		esac ;;
+	down) lock; down ;;
+	*) echo "usage: $0 up global|split|down"; exit 2 ;;
+esac

@@ -1,0 +1,774 @@
+// Free World lite v1.4 web UI
+(function () {
+	"use strict";
+
+	var API = window.VLESS_API_BASE || "/api";
+	var tunItems = [];
+	var routingLoaded = false;
+
+	function $(id) { return document.getElementById(id); }
+	function el(tag, cls, txt) {
+		var e = document.createElement(tag);
+		if (cls) e.className = cls;
+		if (txt != null) e.textContent = txt;
+		return e;
+	}
+	function msg(id, text) { var e = $(id); if (e) e.textContent = text || ""; }
+
+	function api(path, opts) {
+		opts = opts || {};
+		opts.headers = opts.headers || { "Content-Type": "application/x-www-form-urlencoded" };
+		opts.credentials = "same-origin";
+		return fetch(API + path, opts).then(function (r) {
+			return r.json().catch(function () { throw new Error("HTTP " + r.status); });
+		});
+	}
+
+	function post(path, data) {
+		return api(path, { method: "POST", body: new URLSearchParams(data || {}) });
+	}
+
+	// ---- tabs -------------------------------------------------------------
+	function switchTab(name, btn) {
+		var panes = document.querySelectorAll("[data-pane]");
+		for (var i = 0; i < panes.length; i++)
+			panes[i].style.display = panes[i].getAttribute("data-pane") === name ? "block" : "none";
+		var tabs = document.querySelectorAll("[data-tab]");
+		for (var j = 0; j < tabs.length; j++) {
+			var on = tabs[j].getAttribute("data-tab") === name;
+			tabs[j].classList.toggle("active", on);
+			tabs[j].classList.toggle("cbi-tab-disabled", !on);
+		}
+		if (btn) btn.blur();
+		if (name === "tunnels") loadTunnels();
+		if (name === "log") loadLog();
+		if (name === "routing") { loadLists(); loadCustom(); loadDevices(); api("/status").then(fillRouting).catch(function () {}); }
+		if (name === "monitor") { monData = null; loadMonitor(); }
+	}
+
+	// ---- status -----------------------------------------------------------
+	function renderStatus(s) {
+		autoOn = !!s.auto;
+		paintAuto();
+		var sub = $("sub");
+		if (sub) sub.textContent = "v" + s.version + " · uptime " + s.uptime + "s · mem " +
+			s.mem_free_kb + "K · flash " + s.overlay_free_kb + "K";
+
+		var box = $("st");
+		if (!box) return;
+		var mode = s.mode === "split" ? "по спискам" : s.mode === "global" ? "глобальный" : "выкл";
+		var h = "";
+		h += "<div class='row'><div><b>Туннель:</b> " + (s.active_tunnel || "—") + "</div><div><b>Режим:</b> " + mode + "</div></div>";
+		h += "<div><b>Туннелей:</b> " + s.tunnels_total + " (рабочих: " + s.tunnels_ok + ")" + (s.auto ? " · <b>авто-выбор включён</b>" : "");
+		h += "<div><b>Адрес сервера:</b> " + (s.link || "—") + (s.active_tunnel_ok ? " <span class='on'>● работает, " + s.active_tunnel_latency_ms + " мс</span>" : " <span class='off'>● не проверен/недоступен</span>") + "</div>";
+		h += "<div><b>SOCKS:</b> " + s.socks + " · <b>REDIRECT:</b> " + (s.redirect || "—") + "</div>";
+		h += "<div><b>DNS:</b> " + (s.mode === "split"
+			? (s.doh ? "DoH " + dnsHosts(s.doh) : "UDP " + (s.upstream || "—")) + " · списки через " + (s.dns_tunnel || "—")
+			: ((s.router_dns && s.router_dns.length ? s.router_dns.join(", ") : "роутера"))) + "</div>";
+		if (s.mode === "split") {
+			h += "<div><b>Списки:</b> " + (s.lists_loaded && s.lists_loaded.length ? s.lists_loaded.join(", ") : "—") +
+				" <span class='on'>(" + s.total_domains + " дом.)</span></div>";
+		} else {
+			h += "<div><b>Списки:</b> не используются в режиме «" + (s.mode === "global" ? "глобальный" : "выключен") + "»</div>";
+		}
+		box.innerHTML = h;
+
+		var t = $("ttest");
+		if (t && s.last_test) t.textContent = s.last_test.ok ? "тест: ✓ " + s.last_test.latency : "тест: ✗ " + (s.last_test.error || "ошибка");
+	}
+
+	function refreshStatus() {
+		return api("/status").then(renderStatus).catch(function (e) {
+			var sub = $("sub");
+			if (sub) sub.textContent = "нет связи с демоном: " + e.message;
+		});
+	}
+
+	function testTunnel() {
+		msg("ttest", "проверяю…");
+		post("/test").then(function (r) {
+			msg("ttest", r.ok ? "✓ " + r.latency : "✗ " + r.error);
+		}).catch(function (e) { msg("ttest", "ошибка: " + e.message); });
+	}
+
+	// ---- tunnels ----------------------------------------------------------
+	function tunRow(t) {
+		var tr = el("tr");
+
+		var tdSel = el("td");
+		var radio = document.createElement("input");
+		radio.type = "radio";
+		radio.name = "tun-active";
+		radio.checked = !!t.active;
+		radio.title = "Выбрать этот туннель";
+		radio.addEventListener("change", function () { selectTunnel(t.id); });
+		tdSel.appendChild(radio);
+		tr.appendChild(tdSel);
+
+		var tdName = el("td");
+		tdName.appendChild(document.createTextNode(t.name || t.id));
+		var idSpan = el("span", "sub", "  [" + t.id + "]");
+		tdName.appendChild(idSpan);
+		if (!t.enabled) tdName.appendChild(el("span", "sub", " · выключен"));
+		tr.appendChild(tdName);
+
+		tr.appendChild(el("td", "sub", (t.scheme === "ss" ? "ss://" : "") + (t.server || "—")));
+
+		var tdState = el("td");
+		if (t.ok) {
+			tdState.appendChild(el("span", "tag ok", "ok"));
+			tdState.appendChild(document.createTextNode(" " + t.latency_ms + " мс"));
+		} else if (t.error) {
+			var b = el("span", "tag bad", "ошибка");
+			b.title = t.error;
+			tdState.appendChild(b);
+		} else {
+			tdState.appendChild(el("span", "tag disabled", "не проверен"));
+		}
+		tr.appendChild(tdState);
+
+		var tdAct = el("td");
+		var bSel = el("button", "sec", "Выбрать");
+		bSel.style.margin = "0 4px 0 0";
+		bSel.addEventListener("click", function () { selectTunnel(t.id); });
+		var bDel = el("button", "sec", "Удалить");
+		bDel.style.margin = "0";
+		bDel.addEventListener("click", function () { deleteTunnel(t.id, t.name); });
+		tdAct.appendChild(bSel);
+		tdAct.appendChild(bDel);
+		tr.appendChild(tdAct);
+
+		return tr;
+	}
+
+	function renderTunnels(items) {
+		tunItems = items || [];
+		var box = $("tun-list");
+		if (!box) return;
+		box.textContent = "";
+		if (!items || !items.length) {
+			box.appendChild(el("div", "sub", "Туннелей нет. Добавьте ссылку ниже."));
+			return;
+		}
+		var table = el("table");
+		var head = el("tr");
+		["", "Название", "Сервер", "Состояние", ""].forEach(function (h) {
+			head.appendChild(el("th", "", h));
+		});
+		table.appendChild(head);
+		items.forEach(function (t) { table.appendChild(tunRow(t)); });
+		box.appendChild(table);
+	}
+
+	function loadTunnels() {
+		return api("/tunnels").then(renderTunnels).catch(function (e) {
+			msg("tunnels-msg", "ошибка: " + e.message);
+		});
+	}
+
+	function selectTunnel(id) {
+		msg("tunnels-msg", "переключаю…");
+		post("/tunnels/select", { id: id }).then(function (r) {
+			msg("tunnels-msg", r.ok ? "активный туннель переключён" : "ошибка: " + r.error);
+			return loadTunnels();
+		}).catch(function (e) { msg("tunnels-msg", "ошибка: " + e.message); });
+	}
+
+	function deleteTunnel(id, name) {
+		if (!confirm("Удалить туннель «" + (name || id) + "»?")) return;
+		post("/tunnels/delete", { id: id }).then(function (r) {
+			msg("tunnels-msg", r.ok ? "удалён" : "ошибка: " + r.error);
+			return loadTunnels();
+		}).catch(function (e) { msg("tunnels-msg", "ошибка: " + e.message); });
+	}
+
+	function addTunnel() {
+		var link = $("tun-link");
+		if (!link || !link.value.trim()) { msg("tunnels-msg", "вставьте ссылку"); return; }
+		msg("tunnels-msg", "добавляю…");
+		post("/tunnels/add", { link: link.value.trim() }).then(function (r) {
+			if (!r.ok) { msg("tunnels-msg", "ошибка: " + r.error); return; }
+			link.value = "";
+			msg("tunnels-msg", "туннель добавлен");
+			return loadTunnels();
+		}).catch(function (e) { msg("tunnels-msg", "ошибка: " + e.message); });
+	}
+
+	function probeTunnels() {
+		msg("tunnels-msg", "проверяю все туннели… (может занять до 15 с)");
+		post("/tunnels/probe").then(function (items) {
+			renderTunnels(items);
+			msg("tunnels-msg", "проверка завершена");
+		}).catch(function (e) { msg("tunnels-msg", "ошибка: " + e.message); });
+	}
+
+	var autoOn = false;
+
+	function setAuto(on) {
+		post("/tunnels/auto", { on: on ? "1" : "0" }).then(function (r) {
+			if (r.ok) { autoOn = !!on; paintAuto(); }
+			msg("tunnels-msg", r.ok ? ("авто-выбор " + (on ? "включён" : "выключен")) : "ошибка: " + r.error);
+			setTimeout(loadTunnels, 1500);
+		}).catch(function (e) { msg("tunnels-msg", "ошибка: " + e.message); });
+	}
+
+	function toggleAuto() { setAuto(!autoOn); }
+
+	function paintAuto() {
+		var btn = $("auto-btn");
+		if (!btn) return;
+		btn.textContent = "АВТО: " + (autoOn ? "ВКЛ" : "ВЫКЛ");
+		btn.classList.toggle("important", autoOn);
+	}
+
+	// ---- routing ----------------------------------------------------------
+	function dnsHosts(list) {
+		if (!list) return "";
+		return list.split(",")
+			.map(function (u) { return u.trim().replace(/^https?:\/\//, "").replace(/\/dns-query$/, ""); })
+			.filter(function (u) { return u; })
+			.join(", ");
+	}
+
+	function fillRouting(s) {
+		if ($("f_mode")) $("f_mode").value = s.mode;
+		routingLoaded = true;
+		var box = $("dns-info");
+		if (!box) return;
+		var rdns = (s.router_dns && s.router_dns.length) ? s.router_dns.join(", ") : "роутера";
+		var h = "";
+		if (s.mode === "split") {
+			var doh = dnsHosts(s.doh);
+			h += "<div><b>Прямые запросы:</b> " + (doh ? "DoH " + doh : "DoH выключен") +
+				(s.upstream ? " <span class='sub'>(резерв UDP " + s.upstream + ")</span>" : "") + "</div>";
+			h += "<div><b>Запросы из списков и «Своих сайтов»:</b> через туннель → " + (s.dns_tunnel || "—") + "</div>";
+			h += "<div><b>Локальный DNS-прокси:</b> " + (s.dns || "—") + " <span class='on'>включён</span></div>";
+			if (s.drop6) h += "<div class='sub'>IPv6 не проксируется: AAAA-запросы для списковых доменов отбрасываются.</div>";
+		} else if (s.mode === "global") {
+			h += "<div><b>DNS:</b> " + rdns + " <span class='sub'>(резолвер роутера)</span></div>";
+			h += "<div class='sub'>Режим «Глобальный»: весь трафик идёт через туннель, DNS-прокси и списки не участвуют. DoH и «Свои сайты» начнут работать при переключении на «По спискам».</div>";
+		} else {
+			h += "<div><b>DNS:</b> " + rdns + " <span class='sub'>(резолвер роутера)</span></div>";
+			h += "<div class='sub'>Туннель выключен: трафик и DNS идут напрямую.</div>";
+		}
+		box.innerHTML = h;
+	}
+
+	function saveRouting() {
+		var mode = $("f_mode").value;
+		if (!routingLoaded) {
+			// The select still shows its default value until /api/status arrives;
+			// saving it would silently switch the mode.
+			msg("route-info", "загружаю настройки…");
+			api("/status").then(fillRouting).catch(function () {});
+			return;
+		}
+		var finished = false;
+		function finish(text) {
+			if (finished) return;
+			finished = true;
+			msg("route-info", text);
+		}
+		// The daemon restarts itself right after saving, so the HTTP response may
+		// never arrive and the API stays down for a while. Wait for it instead of
+		// showing "Failed to fetch".
+		function waitBack(tries, elapsed) {
+			api("/status").then(function (s) {
+				if (s.mode !== mode) throw new Error("restarting");
+				finish("применено, обновляю страницу…");
+				setTimeout(function () { location.reload(); }, 400);
+			}).catch(function () {
+				if (tries <= 0) { finish("демон не отвечает — откройте вкладку «Лог»"); return; }
+				msg("route-info", "применяю, ждём перезапуск… " + elapsed + " с");
+				setTimeout(function () { waitBack(tries - 1, elapsed + 1); }, 1000);
+			});
+		}
+		msg("route-info", "сохраняю…");
+		post("/save", { mode: mode }).then(function (r) {
+			if (!r.ok) { finish("ошибка: " + (r.error || "?")); return false; }
+			msg("route-info", "применяю, ждём перезапуск…");
+			return true;
+		}).catch(function () {
+			// Connection reset by the restart: expected, keep waiting.
+			msg("route-info", "применяю, ждём перезапуск…");
+			return true;
+		}).then(function (ok) {
+			if (ok !== false) waitBack(150, 1);
+		});
+	}
+
+	function renderLists(L) {
+		var box = $("lists");
+		if (!box) return;
+		box.textContent = "";
+		var table = el("table");
+		var head = el("tr");
+		["", "Список", "Статус", "CIDR"].forEach(function (h) { head.appendChild(el("th", "", h)); });
+		table.appendChild(head);
+		(L || []).forEach(function (l) {
+			var tr = el("tr");
+			var td = el("td");
+			var cb = document.createElement("input");
+			cb.type = "checkbox";
+			cb.checked = !!l.enabled;
+			cb.setAttribute("data-name", l.name);
+			td.appendChild(cb);
+			tr.appendChild(td);
+			var tdName = el("td");
+			tdName.appendChild(document.createTextNode(l.title || l.name));
+			tdName.appendChild(el("span", "sub", "  " + l.name));
+			tr.appendChild(tdName);
+			var tdSt = el("td");
+			if (l.loaded) tdSt.appendChild(el("span", "tag ok", "активен " + l.count));
+			else if (l.updated) tdSt.appendChild(el("span", "tag disabled", "не загружен"));
+			else tdSt.appendChild(el("span", "sub", "—"));
+			tr.appendChild(tdSt);
+			tr.appendChild(el("td", "sub", l.cidrs ? String(l.cidrs) : "—"));
+			table.appendChild(tr);
+		});
+		box.appendChild(table);
+		var on = 0;
+		(L || []).forEach(function (l) { if (l.enabled) on++; });
+		msg("lists-summary", (L && L.length) ? ("включено " + on + " из " + L.length) : "");
+	}
+
+	function loadLists() {
+		return api("/lists").then(renderLists).catch(function (e) {
+			msg("lists-msg", "ошибка: " + e.message);
+		});
+	}
+
+	function saveLists() {
+		var picked = [];
+		var cbs = document.querySelectorAll("#lists input[type=checkbox]");
+		for (var i = 0; i < cbs.length; i++)
+			if (cbs[i].checked) picked.push(cbs[i].getAttribute("data-name"));
+		msg("lists-msg", "сохраняю…");
+		post("/listsave", { enabled: picked.join(",") }).then(function (r) {
+			var extra = r.fetched ? " · скачано: " + JSON.stringify(r.fetched) : "";
+			msg("lists-msg", r.ok ? "готово" + extra : "ошибка: " + r.error);
+			refreshStatus();
+		}).catch(function (e) { msg("lists-msg", "ошибка: " + e.message); });
+	}
+
+	function updateLists() {
+		msg("lists-msg", "обновляю из GitHub…");
+		var wrap = $("upd-wrap"), bar = $("upd-bar"), txt = $("upd-text");
+		if (wrap) wrap.style.display = "block";
+		function draw(st) {
+			if (!wrap) return;
+			var total = st.total || 1;
+			var pct = Math.round(100 * (st.done || 0) / total);
+			if (!st.running) pct = 100;
+			if (bar) bar.style.width = pct + "%";
+			if (txt) {
+				if (st.running) txt.textContent = "скачиваю: " + (st.current || "…") + " (" + (st.done || 0) + "/" + (st.total || 0) + ")";
+				else txt.textContent = st.error ? st.error : "готово";
+			}
+		}
+		post("/update").then(function (r) {
+			if (!r.ok) { msg("lists-msg", "ошибка: " + (r.error || "?")); return; }
+			var poll = setInterval(function () {
+				api("/update/status").then(function (st) {
+					draw(st);
+					if (!st.running) {
+						clearInterval(poll);
+						msg("lists-msg", st.error ? st.error : "списки обновлены");
+						loadLists();
+						refreshStatus();
+						setTimeout(function () { if (wrap) wrap.style.display = "none"; }, 2500);
+					}
+				}).catch(function (e) {
+					clearInterval(poll);
+					msg("lists-msg", "ошибка: " + e.message);
+				});
+			}, 700);
+		}).catch(function (e) { msg("lists-msg", "ошибка: " + e.message); });
+	}
+
+	// ---- custom domains / IPs ---------------------------------------------
+	function loadCustom() {
+		return api("/custom").then(function (r) {
+			if ($("f_custom_dom")) $("f_custom_dom").value = r.domains || "";
+			if ($("f_custom_ips")) $("f_custom_ips").value = r.ips || "";
+		}).catch(function (e) { msg("custom-msg", "ошибка: " + e.message); });
+	}
+
+	function saveCustom() {
+		msg("custom-msg", "сохраняю…");
+		post("/custom", {
+			domains: $("f_custom_dom").value,
+			ips: $("f_custom_ips").value,
+		}).then(function (r) {
+			msg("custom-msg", r.ok ? ("сохранено: " + r.domains + " дом., " + r.cidrs + " IP/CIDR · применяется") : "ошибка: " + r.error);
+		}).catch(function (e) { msg("custom-msg", "ошибка: " + e.message); });
+	}
+
+	// ---- collapsible cards ------------------------------------------------
+	function toggleFold(id, force) {
+		var box = $("fold-" + id), ico = $("fold-" + id + "-ico");
+		if (!box) return;
+		var open = (force != null) ? force : (box.style.display === "none");
+		box.style.display = open ? "block" : "none";
+		if (ico) ico.textContent = open ? "▾" : "▸";
+		try { localStorage.setItem("vless.fold." + id, open ? "1" : "0"); } catch (e) {}
+	}
+
+	function restoreFolds() {
+		["lists", "devices"].forEach(function (id) {
+			var want = null;
+			try { want = localStorage.getItem("vless.fold." + id); } catch (e) {}
+			if (want === "1") toggleFold(id, true);
+			else if (want === "0") toggleFold(id, false);
+		});
+	}
+
+	// ---- per-device routing ----------------------------------------------
+	var MAC_RE = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/;
+
+	function splitMACs(text) {
+		var out = [];
+		(text || "").split(/[\s,;]+/).forEach(function (s) {
+			s = s.trim().toLowerCase().replace(/-/g, ":");
+			if (MAC_RE.test(s) && out.indexOf(s) < 0) out.push(s);
+		});
+		return out;
+	}
+
+	function devRule(mac) {
+		if (splitMACs($("f_dev_direct").value).indexOf(mac) >= 0) return "direct";
+		if (splitMACs($("f_dev_proxy").value).indexOf(mac) >= 0) return "proxy";
+		return "";
+	}
+
+	function renderDevices(r) {
+		var dEl = $("f_dev_direct"), pEl = $("f_dev_proxy");
+		if (dEl && document.activeElement !== dEl) dEl.value = r.direct || "";
+		if (pEl && document.activeElement !== pEl) pEl.value = r.proxy || "";
+
+		var nd = splitMACs($("f_dev_direct").value).length;
+		var np = splitMACs($("f_dev_proxy").value).length;
+		var summary = nd + " напрямую, " + np + " через туннель";
+		if (r.mode === "off") summary = "туннель выключен";
+		msg("dev-summary", "(" + summary + ")");
+
+		var box = $("dev-list");
+		if (!box) return;
+		box.textContent = "";
+		var devs = r.devices || [];
+		if (!devs.length) {
+			box.textContent = "Пока нет DHCP-аренд и ARP-записей — список появится, когда устройства выйдут в сеть.";
+			return;
+		}
+		var table = el("table");
+		var head = el("tr");
+		["Устройство", "IP", "MAC", "Маршрут"].forEach(function (h) { head.appendChild(el("th", "", h)); });
+		table.appendChild(head);
+		devs.forEach(function (d) {
+			var rule = devRule(d.mac);
+			var tr = el("tr");
+			tr.appendChild(el("td", "", d.host || "без имени"));
+			tr.appendChild(el("td", "sub", d.ip || "—"));
+			tr.appendChild(el("td", "sub", d.mac));
+
+			var tdSel = el("td", "");
+			var sel = document.createElement("select");
+			sel.style.width = "auto";
+			sel.style.minWidth = "140px";
+			[["", "по спискам"], ["direct", "напрямую"], ["proxy", "через туннель"]].forEach(function (o) {
+				var op = document.createElement("option");
+				op.value = o[0];
+				op.textContent = o[1];
+				if (o[0] === rule) op.selected = true;
+				sel.appendChild(op);
+			});
+			sel.addEventListener("change", function () { setDevice(d.mac, sel.value); });
+			tdSel.appendChild(sel);
+			tr.appendChild(tdSel);
+			table.appendChild(tr);
+		});
+		box.appendChild(table);
+	}
+
+	function loadDevices() {
+		return api("/devices").then(renderDevices).catch(function (e) {
+			msg("dev-msg", "ошибка: " + e.message);
+		});
+	}
+
+	function saveDevices() {
+		msg("dev-msg", "сохраняю…");
+		post("/devices", {
+			direct: $("f_dev_direct").value,
+			proxy: $("f_dev_proxy").value,
+		}).then(function (r) {
+			if (!r.ok) { msg("dev-msg", "ошибка: " + (r.error || "?")); return; }
+			var t = "сохранено: напрямую " + r.direct + ", через туннель " + r.proxy;
+			t += (r.mode === "off") ? " · применится при включении туннеля" : " · правила применены";
+			msg("dev-msg", t);
+			loadDevices();
+		}).catch(function (e) { msg("dev-msg", "ошибка: " + e.message); });
+	}
+
+	function setDevice(mac, rule) {
+		var d = splitMACs($("f_dev_direct").value);
+		var p = splitMACs($("f_dev_proxy").value);
+		d = d.filter(function (m) { return m !== mac; });
+		p = p.filter(function (m) { return m !== mac; });
+		if (rule === "direct") d.push(mac);
+		if (rule === "proxy") p.push(mac);
+		$("f_dev_direct").value = d.join("\n");
+		$("f_dev_proxy").value = p.join("\n");
+		saveDevices();
+	}
+
+	// ---- monitor ----------------------------------------------------------
+	var monData = null;
+
+	function fmtBytes(n) {
+		n = Number(n) || 0;
+		if (n < 1024) return n + " Б";
+		var u = ["КБ", "МБ", "ГБ", "ТБ"], i = -1;
+		do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+		return (n >= 100 ? n.toFixed(0) : n >= 10 ? n.toFixed(1) : n.toFixed(2)) + " " + u[i];
+	}
+	function fmtRate(n) { return fmtBytes(n) + "/с"; }
+	function fmtAge(s) {
+		s = Number(s) || 0;
+		if (s < 60) return s + " с";
+		if (s < 3600) return Math.floor(s / 60) + " мин";
+		return Math.floor(s / 3600) + " ч " + (Math.floor(s / 60) % 60) + " мин";
+	}
+
+	function cssVar(name, fallback) {
+		var v = getComputedStyle(document.documentElement).getPropertyValue(name);
+		return (v && v.trim()) || fallback;
+	}
+
+	// renderChart draws the last 5 minutes: download above the axis, upload below.
+	function renderChart(series) {
+		var cv = $("mon-chart");
+		if (!cv || !cv.getContext) return;
+		var dpr = window.devicePixelRatio || 1;
+		var w = cv.clientWidth || 860, h = 170;
+		if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+			cv.width = Math.round(w * dpr);
+			cv.height = Math.round(h * dpr);
+		}
+		var g = cv.getContext("2d");
+		g.setTransform(dpr, 0, 0, dpr, 0, 0);
+		g.clearRect(0, 0, w, h);
+
+		var pad = 6, mid = h / 2;
+		var max = 1;
+		(series || []).forEach(function (p) { max = Math.max(max, p.up || 0, p.down || 0); });
+
+		g.strokeStyle = cssVar("--border-color-low", "#444");
+		g.lineWidth = 1;
+		g.beginPath();
+		g.moveTo(0, mid + 0.5);
+		g.lineTo(w, mid + 0.5);
+		g.stroke();
+
+		if (!series || series.length < 2) return;
+		var n = series.length;
+		var step = (w - pad * 2) / Math.max(1, n - 1);
+		function trace(key, sign, color, fill) {
+			g.beginPath();
+			g.moveTo(pad, mid);
+			series.forEach(function (p, i) {
+				var y = mid - sign * ((p[key] || 0) / max) * (mid - pad);
+				g.lineTo(pad + i * step, y);
+			});
+			g.lineTo(pad + (n - 1) * step, mid);
+			g.closePath();
+			if (fill) {
+				g.globalAlpha = 0.18;
+				g.fillStyle = color;
+				g.fill();
+				g.globalAlpha = 1;
+			}
+			g.strokeStyle = color;
+			g.lineWidth = 1.6;
+			g.stroke();
+		}
+		trace("down", 1, cssVar("--success-color-high", "#2ecc71"), true);
+		trace("up", -1, cssVar("--primary-color-high", "#4b8bf5"), true);
+	}
+
+	function renderMonitor() {
+		var d = monData;
+		if (!d) return;
+		var total = d.total || {}, rate = d.rate || {};
+		msg("mon-summary", d.mode === "off" ? "(туннель выключен)" : "");
+		var tot = $("mon-total");
+		if (tot) {
+			tot.innerHTML = "<b>Всего:</b> " + fmtBytes(total.down) + " ↓ / " + fmtBytes(total.up) + " ↑" +
+				" · <b>сейчас:</b> " + fmtRate(rate.down) + " ↓ / " + fmtRate(rate.up) + " ↑" +
+				" · <b>активных соединений:</b> " + (d.conns || 0);
+		}
+		var lg = $("mon-legend");
+		if (lg) {
+			var peak = 0;
+			(d.series || []).forEach(function (p) { peak = Math.max(peak, p.down || 0, p.up || 0); });
+			lg.innerHTML = "<span style='color:var(--success-color-high)'>■</span> скачивание &nbsp; " +
+				"<span style='color:var(--primary-color-high)'>■</span> отдача &nbsp; " +
+				"<span class='sub'>за последние " + Math.round((d.series || []).length * 2 / 60 * 10) / 10 + " мин" +
+				(peak ? " · пик " + fmtRate(peak) : "") + "</span>";
+		}
+
+		renderChart(d.series);
+
+		// devices
+		var dv = $("mon-devs");
+		if (dv) {
+			dv.textContent = "";
+			var devs = d.devices || [];
+			if (!devs.length) {
+				dv.textContent = "Пока нет трафика через туннель.";
+			} else {
+				var t = el("table");
+				var head = el("tr");
+				["Устройство", "IP", "MAC", "Скачано", "Отдано", "Сейчас", "Соединений"].forEach(function (x) {
+					head.appendChild(el("th", "", x));
+				});
+				t.appendChild(head);
+				var maxD = 1;
+				devs.forEach(function (x) { maxD = Math.max(maxD, (x.down || 0) + (x.up || 0)); });
+				devs.forEach(function (x) {
+					var tr = el("tr");
+					tr.appendChild(el("td", "", x.host || (x.mac ? "без имени" : "роутер")));
+					tr.appendChild(el("td", "sub", x.ip || "—"));
+					tr.appendChild(el("td", "sub", x.mac || "—"));
+					var tdD = el("td", "", fmtBytes(x.down));
+					var bar = el("div");
+					bar.style.cssText = "height:3px;margin-top:3px;border-radius:2px;background:var(--success-color-high);width:" +
+						Math.max(2, Math.round(((x.down || 0) + (x.up || 0)) / maxD * 100)) + "%";
+					tdD.appendChild(bar);
+					tr.appendChild(tdD);
+					tr.appendChild(el("td", "", fmtBytes(x.up)));
+					tr.appendChild(el("td", "sub", (x.rate_down || x.rate_up)
+						? ((x.rate_down ? fmtRate(x.rate_down) + " ↓ " : "") + (x.rate_up ? fmtRate(x.rate_up) + " ↑" : "")).trim()
+						: "—"));
+					tr.appendChild(el("td", "sub", String(x.conns || 0)));
+					t.appendChild(tr);
+				});
+				dv.appendChild(t);
+			}
+			msg("mon-dev-summary", "(" + devs.length + ")");
+		}
+
+		// flows
+		var fv = $("mon-flows");
+		if (fv) {
+			var q = ($("mon-filter") && $("mon-filter").value || "").trim().toLowerCase();
+			var openOnly = $("mon-open-only") && $("mon-open-only").checked;
+			var rows = (d.flows || []).filter(function (f) {
+				if (openOnly && !f.open) return false;
+				if (!q) return true;
+				var hay = (f.host || "") + " " + (f.device || "") + " " + (f.mac || "") + " " +
+					(f.name || "") + " " + (f.target || "");
+				return hay.toLowerCase().indexOf(q) >= 0;
+			});
+			fv.textContent = "";
+			if (!rows.length) {
+				fv.textContent = q || openOnly ? "Ничего не найдено." : "Пока нет соединений через туннель.";
+			} else {
+				var ft = el("table");
+				var fh = el("tr");
+				["Устройство", "Назначение", "Скачано", "Отдано", "Длительность"].forEach(function (x) {
+					fh.appendChild(el("th", "", x));
+				});
+				ft.appendChild(fh);
+				rows.slice(0, 200).forEach(function (f) {
+					var tr = el("tr");
+					var tdDev = el("td", "");
+					tdDev.appendChild(document.createTextNode(f.host || (f.mac ? "без имени" : "роутер")));
+					tdDev.appendChild(el("span", "sub", "  " + (f.device || "")));
+					tr.appendChild(tdDev);
+					var tdT = el("td", "");
+					var name = f.name || "";
+					if (name) {
+						tdT.appendChild(document.createTextNode(name + " "));
+						tdT.appendChild(el("span", "sub", f.target || ""));
+					} else {
+						tdT.appendChild(document.createTextNode(f.target || "—"));
+					}
+					if (f.open) tdT.appendChild(el("span", "tag ok", " актив"));
+					tr.appendChild(tdT);
+					tr.appendChild(el("td", "", fmtBytes(f.down)));
+					tr.appendChild(el("td", "", fmtBytes(f.up)));
+					tr.appendChild(el("td", "sub", fmtAge(f.age)));
+					ft.appendChild(tr);
+				});
+				fv.appendChild(ft);
+			}
+			msg("mon-flow-summary", "(" + rows.length + " из " + (d.flows || []).length + ")");
+		}
+	}
+
+	function loadMonitor() {
+		return api("/monitor").then(function (d) {
+			monData = d;
+			renderMonitor();
+		}).catch(function (e) {
+			var fv = $("mon-flows");
+			if (fv) fv.textContent = "ошибка: " + e.message;
+		});
+	}
+
+	// ---- log --------------------------------------------------------------
+	function loadLog() {
+		return api("/log?n=120").then(function (r) {
+			var box = $("log-box");
+			if (box) box.textContent = r.lines && r.lines.length ? r.lines.join("\n") : "(пусто)";
+		}).catch(function (e) {
+			var box = $("log-box");
+			if (box) box.textContent = "ошибка: " + e.message;
+		});
+	}
+
+	// ---- boot -------------------------------------------------------------
+	function boot() {
+		refreshStatus().then(function () {
+			return api("/status").then(fillRouting);
+		}).catch(function () {});
+		loadTunnels();
+		loadLog();
+		loadCustom();
+		loadDevices();
+		restoreFolds();
+		setInterval(function () {
+			// don't hammer the router when the tab is hidden
+			if (document.hidden) return;
+			refreshStatus();
+			var tun = document.querySelector('[data-pane="tunnels"]');
+			if (tun && tun.style.display !== "none") loadTunnels();
+			var mon = document.querySelector('[data-pane="monitor"]');
+			if (mon && mon.style.display !== "none") loadMonitor();
+		}, 4000);
+	}
+
+	window.switchTab = switchTab;
+	window.testT = testTunnel;
+	window.addTunnel = addTunnel;
+	window.deleteTunnel = deleteTunnel;
+	window.selectTunnel = selectTunnel;
+	window.probeTunnels = probeTunnels;
+	window.setAuto = setAuto;
+	window.toggleAuto = toggleAuto;
+	window.saveRouting = saveRouting;
+	window.saveLists = saveLists;
+	window.updateLists = updateLists;
+	window.saveCustom = saveCustom;
+	window.toggleFold = toggleFold;
+	window.saveDevices = saveDevices;
+	window.loadMonitor = loadMonitor;
+	window.renderMonitor = renderMonitor;
+	window.loadLog = loadLog;
+
+	if (document.readyState === "loading")
+		document.addEventListener("DOMContentLoaded", boot);
+	else
+		boot();
+})();

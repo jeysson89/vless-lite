@@ -1,0 +1,23 @@
+#!/bin/sh
+# Free World lite: first-install defaults and restart after an upgrade.
+
+fresh=0
+if [ ! -f /etc/config/vless ]; then
+	cp /usr/share/vless/vless.config /etc/config/vless
+	fresh=1
+fi
+mkdir -p /etc/vless/lists
+
+/etc/init.d/vless enable >/dev/null 2>&1
+
+# A fresh install starts the daemon right away in "off" mode so the LuCI page
+# can reach its API; an upgrade restarts it only when it was already enabled.
+if [ "$fresh" = "1" ]; then
+	/etc/init.d/vless start >/dev/null 2>&1 &
+elif [ "$(uci -q get vless.main.enabled)" = "1" ]; then
+	/etc/init.d/vless restart >/dev/null 2>&1 &
+fi
+
+# Drop the cached LuCI menu so the new page appears without a reboot.
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null
+exit 0

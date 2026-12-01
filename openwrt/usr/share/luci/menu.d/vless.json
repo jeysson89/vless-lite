@@ -1,0 +1,10 @@
+{
+	"admin/services/Free-World": {
+		"title": "Free World",
+		"order": 25,
+		"action": {
+			"type": "template",
+			"path": "vless/index"
+		}
+	}
+}

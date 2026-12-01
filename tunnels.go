@@ -1,0 +1,544 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/url"
+	"os/exec"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+var errNoTunnel = errors.New("no active tunnel")
+
+// Tunnel is one proxy entry. The persistent part (id/name/link/enabled) lives
+// in UCI as a `config tunnel` section; the rest is runtime state.
+type Tunnel struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Link    string `json:"link"`
+	Enabled bool   `json:"enabled"`
+	Server  string `json:"server"`
+	Scheme  string `json:"scheme"`
+	Active  bool   `json:"active"`
+
+	OK      bool   `json:"ok"`
+	Latency int64  `json:"latency_ms"`
+	Error   string `json:"error"`
+	Probed  int64  `json:"probed_at"`
+
+	cfg *Config
+}
+
+func strval(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case bool:
+		if x {
+			return "1"
+		}
+		return "0"
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	}
+	return ""
+}
+
+// parseUCITunnels reads the JSON produced by `ubus call uci get`.
+func parseUCITunnels(data []byte) ([]*Tunnel, string, bool, error) {
+	var doc struct {
+		Values map[string]map[string]any `json:"values"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, "", false, err
+	}
+
+	type sec struct {
+		name string
+		idx  int
+	}
+	var secs []sec
+	var active string
+	var auto bool
+
+	for name, opts := range doc.Values {
+		switch strval(opts[".type"]) {
+		case "vless":
+			active = strval(opts["active"])
+			auto = strval(opts["auto"]) == "1"
+		case "tunnel":
+			idx := 0
+			if f, ok := opts[".index"].(float64); ok {
+				idx = int(f)
+			}
+			secs = append(secs, sec{name, idx})
+		}
+	}
+	sort.Slice(secs, func(i, j int) bool { return secs[i].idx < secs[j].idx })
+
+	out := make([]*Tunnel, 0, len(secs))
+	for _, s := range secs {
+		opts := doc.Values[s.name]
+		link := strval(opts["link"])
+		name := strval(opts["name"])
+		t := &Tunnel{ID: s.name, Name: name, Link: link, Enabled: strval(opts["enabled"]) != "0"}
+		if c, err := parseLink(link); err == nil {
+			t.cfg = c
+			t.Server = c.Server
+			t.Scheme = c.Scheme
+			if t.Name == "" {
+				t.Name = c.Server
+			}
+		} else {
+			t.Error = "link: " + err.Error()
+		}
+		out = append(out, t)
+	}
+	return out, active, auto, nil
+}
+
+func uciCmd(args ...string) (string, error) {
+	out, err := exec.Command("uci", args...).CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+func (a *app) uciSection(id string) string { return a.uciConf + "." + id }
+
+func (a *app) loadTunnelsUCI() error {
+	if a.uciConf == "" {
+		return errors.New("no uci config")
+	}
+	out, err := exec.Command("ubus", "call", "uci", "get",
+		fmt.Sprintf(`{"config":%q}`, a.uciConf)).Output()
+	if err != nil {
+		return fmt.Errorf("ubus uci get: %w", err)
+	}
+	tunnels, active, auto, err := parseUCITunnels(out)
+	if err != nil {
+		return err
+	}
+
+	a.tunMu.Lock()
+	a.tunnels = tunnels
+	a.auto = auto
+	var chosen *Tunnel
+	for _, t := range tunnels {
+		if t.ID == active && t.Enabled && t.cfg != nil {
+			chosen = t
+			break
+		}
+	}
+	if chosen == nil {
+		for _, t := range tunnels {
+			if t.Enabled && t.cfg != nil {
+				chosen = t
+				break
+			}
+		}
+	}
+	if chosen != nil {
+		a.activeID = chosen.ID
+		a.activeCfg.Store(chosen.cfg)
+	} else {
+		a.activeID = ""
+		a.activeCfg.Store(nil)
+	}
+	n, autoOn := len(tunnels), a.auto
+	var activeName string
+	if chosen != nil {
+		activeName = chosen.Name
+	}
+	a.tunMu.Unlock()
+	log.Printf("uci %s: %d tunnel(s), auto=%v, active=%q", a.uciConf, n, autoOn, activeName)
+	return nil
+}
+
+// initTunnels loads UCI tunnels and falls back to a single -link config.
+func (a *app) initTunnels(linkRaw string) error {
+	if a.uciConf != "" {
+		err := a.loadTunnelsUCI()
+		a.tunMu.RLock()
+		n := len(a.tunnels)
+		a.tunMu.RUnlock()
+		if err == nil && n > 0 {
+			return nil
+		}
+		if err != nil {
+			log.Printf("uci tunnels: %v", err)
+		}
+	}
+	if linkRaw == "" {
+		// An empty configuration is a valid starting point: keep running so the
+		// LuCI page and API stay reachable and a tunnel can be added from the UI.
+		log.Printf("no tunnels configured; serving the UI until one is added")
+		return nil
+	}
+	c, err := parseLink(linkRaw)
+	if err != nil {
+		return err
+	}
+	t := &Tunnel{ID: "default", Name: c.Server, Link: linkRaw, Enabled: true,
+		Server: c.Server, Scheme: c.Scheme, cfg: c}
+	a.tunMu.Lock()
+	a.tunnels = []*Tunnel{t}
+	a.activeID = "default"
+	a.activeCfg.Store(c)
+	a.tunMu.Unlock()
+	return nil
+}
+
+func (a *app) open(target string) (net.Conn, error) {
+	c := a.activeCfg.Load()
+	if c == nil {
+		return nil, errNoTunnel
+	}
+	return c.open(target)
+}
+
+func (a *app) tunnelItems() []Tunnel {
+	a.tunMu.RLock()
+	defer a.tunMu.RUnlock()
+	out := make([]Tunnel, 0, len(a.tunnels))
+	for _, t := range a.tunnels {
+		c := *t
+		c.Active = t.ID == a.activeID
+		out = append(out, c)
+	}
+	return out
+}
+
+func (a *app) activeName() string {
+	a.tunMu.RLock()
+	defer a.tunMu.RUnlock()
+	for _, t := range a.tunnels {
+		if t.ID == a.activeID {
+			return t.Name
+		}
+	}
+	return ""
+}
+
+// activate switches the live tunnel without touching persistence or auto mode.
+func (a *app) activate(id string) error {
+	a.tunMu.Lock()
+	var t *Tunnel
+	for _, x := range a.tunnels {
+		if x.ID == id {
+			t = x
+			break
+		}
+	}
+	if t == nil {
+		a.tunMu.Unlock()
+		return errors.New("unknown tunnel")
+	}
+	if t.cfg == nil {
+		a.tunMu.Unlock()
+		return fmt.Errorf("tunnel %s has no valid link", t.Name)
+	}
+	a.activeID = t.ID
+	a.activeCfg.Store(t.cfg)
+	a.tunMu.Unlock()
+	log.Printf("active tunnel: %s (%s)", t.Name, t.Server)
+	return nil
+}
+
+// selectTunnel is the manual choice: switch and persist, disable auto.
+func (a *app) selectTunnel(id string) error {
+	if err := a.activate(id); err != nil {
+		return err
+	}
+	a.tunMu.Lock()
+	a.auto = false
+	a.tunMu.Unlock()
+	if a.uciConf != "" {
+		if _, err := uciCmd("set", a.uciConf+".main.active="+id); err != nil {
+			return err
+		}
+		if _, err := uciCmd("set", a.uciConf+".main.auto=0"); err != nil {
+			return err
+		}
+		if _, err := uciCmd("commit", a.uciConf); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *app) setAuto(on bool) error {
+	a.tunMu.Lock()
+	old := a.auto
+	a.auto = on
+	a.tunMu.Unlock()
+	if a.uciConf != "" {
+		v := "0"
+		if on {
+			v = "1"
+		}
+		if _, err := uciCmd("set", a.uciConf+".main.auto="+v); err != nil {
+			log.Printf("set auto: %v", err)
+			a.tunMu.Lock()
+			a.auto = old
+			a.tunMu.Unlock()
+			return err
+		}
+		if _, err := uciCmd("commit", a.uciConf); err != nil {
+			log.Printf("commit auto: %v", err)
+			a.tunMu.Lock()
+			a.auto = old
+			a.tunMu.Unlock()
+			return err
+		}
+	}
+	if on {
+		go a.probeAndPick()
+		a.startAutoLoop()
+	}
+	return nil
+}
+
+func (a *app) addTunnel(name, link string) (string, error) {
+	c, err := parseLink(link)
+	if err != nil {
+		return "", err
+	}
+	if name == "" {
+		name = linkLabel(link, c)
+	}
+	id, err := uciCmd("add", a.uciConf, "tunnel")
+	if err != nil || id == "" {
+		return "", fmt.Errorf("uci add: %v %s", err, id)
+	}
+	set := func(k, v string) error {
+		_, e := uciCmd("set", a.uciSection(id)+"."+k+"="+v)
+		return e
+	}
+	for _, kv := range [][2]string{{"name", name}, {"link", link}, {"enabled", "1"}} {
+		if err := set(kv[0], kv[1]); err != nil {
+			uciCmd("delete", a.uciSection(id))
+			return "", err
+		}
+	}
+	uciCmd("commit", a.uciConf)
+	if err := a.loadTunnelsUCI(); err != nil {
+		return "", err
+	}
+	log.Printf("tunnel added: %s (%s)", name, c.Server)
+	return id, nil
+}
+
+// linkLabel derives a tunnel name from the link itself: the URL fragment
+// (usually the subscription's remark, e.g. "#🇳🇱 Нидерланды - 2") when
+// present, otherwise the server address.
+func linkLabel(link string, c *Config) string {
+	label := ""
+	if u, err := url.Parse(strings.TrimSpace(link)); err == nil {
+		label = strings.TrimSpace(u.Fragment)
+	}
+	label = strings.Join(strings.Fields(label), " ")
+	if label == "" {
+		return c.Server
+	}
+	if utf8.RuneCountInString(label) > 48 {
+		r := []rune(label)
+		label = string(r[:48]) + "…"
+	}
+	return label
+}
+
+func (a *app) updateTunnel(id, name, link string) error {
+	a.tunMu.RLock()
+	var t *Tunnel
+	for _, x := range a.tunnels {
+		if x.ID == id {
+			t = x
+			break
+		}
+	}
+	a.tunMu.RUnlock()
+	if t == nil {
+		return errors.New("unknown tunnel")
+	}
+	if link != "" {
+		if _, err := parseLink(link); err != nil {
+			return err
+		}
+		uciCmd("set", a.uciSection(id)+".link="+link)
+	}
+	if name != "" {
+		uciCmd("set", a.uciSection(id)+".name="+name)
+	}
+	uciCmd("commit", a.uciConf)
+	return a.loadTunnelsUCI()
+}
+
+func (a *app) deleteTunnel(id string) error {
+	a.tunMu.RLock()
+	wasActive := a.activeID == id
+	a.tunMu.RUnlock()
+	if _, err := uciCmd("delete", a.uciSection(id)); err != nil {
+		return err
+	}
+	uciCmd("commit", a.uciConf)
+	if err := a.loadTunnelsUCI(); err != nil {
+		return err
+	}
+	if wasActive {
+		a.tunMu.RLock()
+		id := a.activeID
+		a.tunMu.RUnlock()
+		if id != "" {
+			uciCmd("set", a.uciConf+".main.active="+id)
+			uciCmd("commit", a.uciConf)
+		}
+	}
+	return nil
+}
+
+func (a *app) toggleTunnel(id string, enabled bool) error {
+	v := "0"
+	if enabled {
+		v = "1"
+	}
+	if _, err := uciCmd("set", a.uciSection(id)+".enabled="+v); err != nil {
+		return err
+	}
+	uciCmd("commit", a.uciConf)
+	if err := a.loadTunnelsUCI(); err != nil {
+		return err
+	}
+	a.tunMu.RLock()
+	active := a.activeCfg.Load()
+	a.tunMu.RUnlock()
+	if active == nil {
+		return errors.New("no enabled tunnel left")
+	}
+	return nil
+}
+
+func probeTunnel(c *Config, target string) (bool, time.Duration, error) {
+	start := time.Now()
+	conn, err := c.open(target)
+	if err != nil {
+		return false, time.Since(start), err
+	}
+	defer conn.Close()
+	host, _, _ := net.SplitHostPort(target)
+	conn.SetDeadline(time.Now().Add(12 * time.Second))
+	fmt.Fprintf(conn, "GET / HTTP/1.0\r\nHost: %s\r\nUser-Agent: vless-lite/%s\r\nAccept: */*\r\n\r\n", host, version)
+	buf := make([]byte, 1)
+	_, err = conn.Read(buf)
+	lat := time.Since(start)
+	if err != nil {
+		return false, lat, err
+	}
+	return true, lat, nil
+}
+
+// probeAll measures every enabled tunnel in parallel (limited concurrency).
+func (a *app) probeAll() []Tunnel {
+	a.tunMu.RLock()
+	var list []*Tunnel
+	for _, t := range a.tunnels {
+		if t.Enabled && t.cfg != nil {
+			list = append(list, t)
+		}
+	}
+	a.tunMu.RUnlock()
+
+	sem := make(chan struct{}, 3)
+	var wg sync.WaitGroup
+	for _, t := range list {
+		wg.Add(1)
+		go func(t *Tunnel) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			ok, lat, err := probeTunnel(t.cfg, a.probeHost)
+			a.tunMu.Lock()
+			t.OK = ok
+			t.Latency = lat.Milliseconds()
+			t.Probed = time.Now().Unix()
+			if err != nil {
+				t.Error = err.Error()
+			} else {
+				t.Error = ""
+			}
+			a.tunMu.Unlock()
+		}(t)
+	}
+	wg.Wait()
+	return a.tunnelItems()
+}
+
+func (a *app) probeAndPick() {
+	a.probeMu.Lock()
+	defer a.probeMu.Unlock()
+
+	items := a.probeAll()
+	a.pickBest(items)
+}
+
+func bestTunnel(items []Tunnel) *Tunnel {
+	var best *Tunnel
+	var bestLat int64 = 1 << 62
+	for i := range items {
+		it := &items[i]
+		if !it.Enabled || !it.OK {
+			continue
+		}
+		if it.Latency < bestLat {
+			bestLat = it.Latency
+			best = it
+		}
+	}
+	return best
+}
+
+func (a *app) pickBest(items []Tunnel) {
+	best := bestTunnel(items)
+	if best == nil {
+		log.Printf("auto: no working tunnel")
+		return
+	}
+	a.tunMu.RLock()
+	cur := a.activeID
+	a.tunMu.RUnlock()
+	if cur == best.ID {
+		log.Printf("auto: %s stays best (%d ms)", best.Name, best.Latency)
+		return
+	}
+	if err := a.activate(best.ID); err == nil {
+		log.Printf("auto: switched to %s (%d ms)", best.Name, best.Latency)
+	}
+}
+
+// startAutoLoop starts the 3-minute probe loop once; it idles while auto is off.
+func (a *app) startAutoLoop() {
+	a.autoLoopMu.Lock()
+	defer a.autoLoopMu.Unlock()
+	if a.autoRunning {
+		return
+	}
+	a.autoRunning = true
+	go func() {
+		t := time.NewTicker(3 * time.Minute)
+		defer t.Stop()
+		for range t.C {
+			a.tunMu.RLock()
+			on := a.auto
+			a.tunMu.RUnlock()
+			if on {
+				a.probeAndPick()
+			}
+		}
+	}()
+}
