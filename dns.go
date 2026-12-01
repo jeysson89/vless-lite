@@ -14,6 +14,58 @@ import (
 	"time"
 )
 
+const (
+	dnsModeDoHAll    = "doh-all"
+	dnsModeDoHListed = "doh-listed"
+	dnsModeRouter    = "router"
+)
+
+func dnsRoute(mode string, matched bool) string {
+	switch mode {
+	case dnsModeDoHAll:
+		return "doh"
+	case dnsModeDoHListed:
+		if matched {
+			return "doh"
+		}
+		return "udp"
+	case dnsModeRouter:
+		return "router"
+	default:
+		return "invalid"
+	}
+}
+
+func markDNSAnswer(mode string, matched bool) bool {
+	return matched && (mode == dnsModeDoHAll || mode == dnsModeDoHListed)
+}
+
+func effectiveRouteMode(mode, dnsMode string) string {
+	if dnsMode == dnsModeRouter && mode == "split" {
+		return "off"
+	}
+	return mode
+}
+
+func validDNSMode(mode string) bool {
+	return dnsRoute(mode, false) != "invalid"
+}
+
+func usesLocalDNS(mode string) bool {
+	return mode == dnsModeDoHAll || mode == dnsModeDoHListed
+}
+
+func (a *app) resolveDNS(q []byte, matched bool) ([]byte, error) {
+	switch dnsRoute(a.dnsMode, matched) {
+	case "doh":
+		return a.dohResolve(q)
+	case "udp":
+		return a.dnsUDP(q)
+	default:
+		return nil, errors.New("local DNS proxy is disabled")
+	}
+}
+
 // ---- DNS wire helpers (RFC 1035 subset) ----
 
 type dnsQ struct {
@@ -169,6 +221,10 @@ type dnsSrv struct {
 	app *app
 }
 
+type dnsResolver interface {
+	resolveDNS([]byte, bool) ([]byte, error)
+}
+
 func (a *app) startDNS(addr string) error {
 	pc, err := net.ListenPacket("udp", addr)
 	if err != nil {
@@ -209,50 +265,44 @@ func (s *dnsSrv) handle(q []byte, addr net.Addr) {
 	a := s.app
 	matched := a.currentMatcher().matchName(qname)
 
-	if matched {
-		if qtype == 28 && a.drop6 { // AAAA and drop6 -> no v6, let client fall back to A
-			s.respond(addr, replyWithRcode(q, 0))
-			return
+	if matched && qtype == 28 && a.drop6 { // AAAA and drop6 -> no v6, let client fall back to A
+		s.respond(addr, replyWithRcode(q, 0))
+		return
+	}
+
+	start := time.Now()
+	resp, err := a.resolveDNS(q, matched)
+	if err != nil {
+		path := "direct"
+		if matched {
+			path = "DoH for listed domain"
+		} else if a.dnsMode == dnsModeDoHAll {
+			path = "DoH"
 		}
-		// resolve through the tunnel (DNS over TCP to a public resolver)
-		start := time.Now()
-		resp, err := a.dnsOverTunnel(q)
-		if err != nil {
-			log.Printf("dns %s via tunnel: %v", qname, err)
-			s.respond(addr, replyWithRcode(q, 2))
-			return
-		}
-		ips, _, _ := extractA(resp)
-		if len(ips) > 0 {
+		log.Printf("dns %s %s: %v", qname, path, err)
+		s.respond(addr, replyWithRcode(q, 2))
+		return
+	}
+
+	ips, _, _ := extractA(resp)
+	if len(ips) > 0 {
+		if markDNSAnswer(a.dnsMode, matched) {
 			strs := make([]string, 0, len(ips))
 			for _, ip := range ips {
 				strs = append(strs, ip.String())
 			}
 			markAddIPs(strs)
-			if a.mon != nil {
-				a.mon.noteNames(qname, ips)
-			}
 		}
-		if verbose {
-			log.Printf("dns %s -> tunnel via %s (%s) [%d A]", qname, a.tunnelEnd, time.Since(start).Round(time.Millisecond), len(ips))
+		if a.mon != nil {
+			a.mon.noteNames(qname, ips)
 		}
-		s.respond(addr, resp)
-		return
-	}
-
-	// direct resolution over UDP/plain TCP to the upstream resolver
-	start := time.Now()
-	resp, err := a.dnsDirect(q)
-	if err != nil {
-		log.Printf("dns %s direct: %v", qname, err)
-		s.respond(addr, replyWithRcode(q, 2))
-		return
 	}
 	if verbose {
-		log.Printf("dns %s -> direct (%s)", qname, time.Since(start).Round(time.Millisecond))
-	}
-	if ips, _, _ := extractA(resp); len(ips) > 0 && a.mon != nil {
-		a.mon.noteNames(qname, ips)
+		path := "UDP"
+		if a.dnsMode == dnsModeDoHAll || (a.dnsMode == dnsModeDoHListed && matched) {
+			path = "DoH"
+		}
+		log.Printf("dns %s -> %s, listed=%v (%s) [%d A]", qname, path, matched, time.Since(start).Round(time.Millisecond), len(ips))
 	}
 	s.respond(addr, resp)
 }

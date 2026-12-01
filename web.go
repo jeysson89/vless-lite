@@ -189,6 +189,7 @@ func (a *app) handleStatus(w http.ResponseWriter, r *http.Request) {
 	type out struct {
 		Version         string         `json:"version"`
 		Mode            string         `json:"mode"`
+		DNSMode         string         `json:"dns_mode"`
 		Link            string         `json:"link"`
 		ActiveTunnel    string         `json:"active_tunnel"`
 		ActiveTunnelOK  bool           `json:"active_tunnel_ok"`
@@ -213,7 +214,7 @@ func (a *app) handleStatus(w http.ResponseWriter, r *http.Request) {
 		LastTest        map[string]any `json:"last_test"`
 	}
 	o := out{
-		Version: version, Mode: a.mode, Socks: a.socks, Redirect: a.redirect,
+		Version: version, Mode: a.mode, DNSMode: a.dnsMode, Socks: a.socks, Redirect: a.redirect,
 		Web: a.web, Upstream: a.upstream, Doh: strings.Join(a.dohURLs, ","), DnsTunnel: a.tunnelEnd, DNS: a.dnsAddr,
 		RouterDNS: routerDNS(),
 		Drop6:     a.drop6, Uptime: int64(time.Since(a.start).Seconds()),
@@ -335,6 +336,15 @@ func (a *app) handleSave(w http.ResponseWriter, r *http.Request) {
 		jsonOut(w, map[string]any{"ok": false, "error": "bad mode"})
 		return
 	}
+	dnsMode := f.Get("dns_mode")
+	if dnsMode == "" {
+		dnsMode = a.dnsMode
+	}
+	if !validDNSMode(dnsMode) {
+		jsonOut(w, map[string]any{"ok": false, "error": "bad dns_mode"})
+		return
+	}
+	mode = effectiveRouteMode(mode, dnsMode)
 	if err := r.ParseForm(); err != nil {
 		jsonOut(w, map[string]any{"ok": false, "error": "invalid form"})
 		return
@@ -364,8 +374,9 @@ func (a *app) handleSave(w http.ResponseWriter, r *http.Request) {
 	// IPv6 is never proxied: the lists are IPv4-only, so this is fixed.
 	uciSet(conf+".main", "drop6", "1")
 	uciSet(conf+".main", "mode", mode)
+	uciSet(conf+".main", "dns_mode", dnsMode)
 	uciCommit()
-	jsonOut(w, map[string]any{"ok": true, "restarting": true})
+	jsonOut(w, map[string]any{"ok": true, "restarting": true, "mode": mode, "dns_mode": dnsMode})
 	scheduleRestart()
 }
 

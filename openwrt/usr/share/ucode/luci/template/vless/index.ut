@@ -1,5 +1,5 @@
 {#
-	Free World lite v1.4 — native LuCI page.
+	Free World lite v1.5 — native LuCI page.
 	All data comes from the vlessclient API served on the web port (default 8080).
 -#}
 
@@ -121,6 +121,13 @@
 
 	<div class="card">
 		<h2>DNS</h2>
+		<label>Режим DNS</label>
+		<select id="f_dns_mode">
+			<option value="doh-all">DoH для всех запросов</option>
+			<option value="doh-listed">DoH только для доменов из списков</option>
+			<option value="router">Системный DNS OpenWrt (без локального DNS)</option>
+		</select>
+		<div class="sub">В режимах DoH нет отката на обычный UDP: при недоступности DoH запрос завершается ошибкой, чтобы не было утечки DNS провайдеру.</div>
 		<div id="dns-info" class="sub">загрузка…</div>
 	</div>
 

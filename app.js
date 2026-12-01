@@ -57,14 +57,16 @@
 		var box = $("st");
 		if (!box) return;
 		var mode = s.mode === "split" ? "по спискам" : s.mode === "global" ? "глобальный" : "выкл";
+		var dnsMode = s.dns_mode || "doh-all";
+		var dnsText = s.mode !== "split" ? "системный DNS OpenWrt" :
+			(dnsMode === "doh-all" ? "DoH для всех DNS-запросов" :
+			(dnsMode === "doh-listed" ? "DoH только для доменов из списков; остальные DNS напрямую" : "системный DNS OpenWrt, локальный DNS отключён"));
 		var h = "";
 		h += "<div class='row'><div><b>Туннель:</b> " + (s.active_tunnel || "—") + "</div><div><b>Режим:</b> " + mode + "</div></div>";
 		h += "<div><b>Туннелей:</b> " + s.tunnels_total + " (рабочих: " + s.tunnels_ok + ")" + (s.auto ? " · <b>авто-выбор включён</b>" : "");
 		h += "<div><b>Адрес сервера:</b> " + (s.link || "—") + (s.active_tunnel_ok ? " <span class='on'>● работает, " + s.active_tunnel_latency_ms + " мс</span>" : " <span class='off'>● не проверен/недоступен</span>") + "</div>";
 		h += "<div><b>SOCKS:</b> " + s.socks + " · <b>REDIRECT:</b> " + (s.redirect || "—") + "</div>";
-		h += "<div><b>DNS:</b> " + (s.mode === "split"
-			? (s.doh ? "DoH " + dnsHosts(s.doh) : "UDP " + (s.upstream || "—")) + " · списки через " + (s.dns_tunnel || "—")
-			: ((s.router_dns && s.router_dns.length ? s.router_dns.join(", ") : "роутера"))) + "</div>";
+		h += "<div><b>DNS:</b> " + dnsText + "</div>";
 		if (s.mode === "split") {
 			h += "<div><b>Списки:</b> " + (s.lists_loaded && s.lists_loaded.length ? s.lists_loaded.join(", ") : "—") +
 				" <span class='on'>(" + s.total_domains + " дом.)</span></div>";
@@ -231,31 +233,49 @@
 	}
 
 	function fillRouting(s) {
-		if ($("f_mode")) $("f_mode").value = s.mode;
+		if ($("f_mode")) $("f_mode").value = (s.dns_mode === "router" && s.mode === "split") ? "off" : s.mode;
+		var dnsSelect = $("f_dns_mode");
+		if (dnsSelect) dnsSelect.value = s.dns_mode || "doh-all";
 		routingLoaded = true;
 		var box = $("dns-info");
 		if (!box) return;
 		var rdns = (s.router_dns && s.router_dns.length) ? s.router_dns.join(", ") : "роутера";
 		var h = "";
-		if (s.mode === "split") {
-			var doh = dnsHosts(s.doh);
-			h += "<div><b>Прямые запросы:</b> " + (doh ? "DoH " + doh : "DoH выключен") +
-				(s.upstream ? " <span class='sub'>(резерв UDP " + s.upstream + ")</span>" : "") + "</div>";
-			h += "<div><b>Запросы из списков и «Своих сайтов»:</b> через туннель → " + (s.dns_tunnel || "—") + "</div>";
-			h += "<div><b>Локальный DNS-прокси:</b> " + (s.dns || "—") + " <span class='on'>включён</span></div>";
-			if (s.drop6) h += "<div class='sub'>IPv6 не проксируется: AAAA-запросы для списковых доменов отбрасываются.</div>";
-		} else if (s.mode === "global") {
-			h += "<div><b>DNS:</b> " + rdns + " <span class='sub'>(резолвер роутера)</span></div>";
-			h += "<div class='sub'>Режим «Глобальный»: весь трафик идёт через туннель, DNS-прокси и списки не участвуют. DoH и «Свои сайты» начнут работать при переключении на «По спискам».</div>";
+		var dnsMode = s.dns_mode || "doh-all";
+		if (dnsMode === "doh-all") {
+			h += "<div><b>Политика:</b> DoH для всех DNS-запросов (" + dnsHosts(s.doh) + "). При сбое DoH запрос завершится ошибкой, без UDP-fallback.</div>";
+			h += "<div><b>Списочные домены:</b> A-ответы DoH маркируются в proxyset и идут через туннель.</div>";
+		} else if (dnsMode === "doh-listed") {
+			h += "<div><b>Политика:</b> DoH только для совпавших доменов; остальные идут напрямую по UDP к " + (s.upstream || "резолверу роутера") + ".</div>";
+			h += "<div><b>Списочные домены:</b> A-ответы DoH маркируются в proxyset и идут через туннель.</div>";
 		} else {
-			h += "<div><b>DNS:</b> " + rdns + " <span class='sub'>(резолвер роутера)</span></div>";
-			h += "<div class='sub'>Туннель выключен: трафик и DNS идут напрямую.</div>";
+			h += "<div><b>Политика:</b> системный DNS OpenWrt (" + rdns + "); локальный DNS и DoH отключены.</div>";
+			h += "<div class='sub'>Маршрутизация по спискам отключена; можно выбрать «Глобальный» или «Выключен».</div>";
+		}
+		if (s.mode !== "split" && dnsMode !== "router") {
+			h += "<div class='sub'>Выбранная политика DNS применяется в режиме «По спискам»; сейчас DNS идёт через роутер.</div>";
+		}
+		if (s.mode === "split" && dnsMode !== "router") {
+			h += "<div><b>Локальный DNS-прокси:</b> " + (s.dns || "—") + " <span class='on'>включён</span></div>";
+			if (s.drop6) h += "<div class='sub'>IPv6 не проксируется: AAAA-запросы для списочных доменов отбрасываются.</div>";
+		} else if (s.mode === "global") {
+			h += "<div class='sub'>Режим «Глобальный»: весь TCP-трафик маршрутизируется через туннель.</div>";
+		} else if (s.mode === "off") {
+			h += "<div class='sub'>Маршрутизация через туннель выключена.</div>";
 		}
 		box.innerHTML = h;
 	}
 
 	function saveRouting() {
 		var mode = $("f_mode").value;
+		var dnsMode = $("f_dns_mode").value;
+		if (dnsMode === "router" && mode === "split") {
+			// The server enforces this invariant too: system DNS has no local
+			// proxy to answer list-based routing.
+			mode = "off";
+			$("f_mode").value = "off";
+			msg("route-info", "системный DNS отключил маршрутизацию по спискам");
+		}
 		if (!routingLoaded) {
 			// The select still shows its default value until /api/status arrives;
 			// saving it would silently switch the mode.
@@ -284,7 +304,7 @@
 			});
 		}
 		msg("route-info", "сохраняю…");
-		post("/save", { mode: mode }).then(function (r) {
+		post("/save", { mode: mode, dns_mode: dnsMode }).then(function (r) {
 			if (!r.ok) { finish("ошибка: " + (r.error || "?")); return false; }
 			msg("route-info", "применяю, ждём перезапуск…");
 			return true;

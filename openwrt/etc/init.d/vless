@@ -6,7 +6,7 @@ STOP=10
 
 start_service() {
 	config_load vless
-	local enabled linkfile socks redirect mode web webpass dns_upstream dns_tunnel doh
+	local enabled linkfile socks redirect mode dns_mode web webpass dns_upstream dns_tunnel doh
 	config_get_bool enabled main enabled 0
 	[ "$enabled" = "1" ] || return 0
 
@@ -14,6 +14,11 @@ start_service() {
 	config_get socks main socks "127.0.0.1:1080"
 	config_get redirect main redirect ":12345"
 	config_get mode main mode "off"
+	config_get dns_mode main dns_mode "doh-all"
+	# System DNS has no local resolver for list-based routing.
+	if [ "$dns_mode" = "router" ] && [ "$mode" = "split" ]; then
+		mode="off"
+	fi
 	config_get web main web ":8080"
 	config_get webpass main webpass ""
 	config_get dns_upstream main dns_upstream "1.1.1.1:53"
@@ -34,6 +39,7 @@ start_service() {
 		-socks "$socks" \
 		-redirect "$redirect" \
 		-mode "$mode" \
+		-dns-mode "$dns_mode" \
 		-web "$web" \
 		-webpass "$webpass" \
 		-upstream "$dns_upstream" \

@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const version = "1.4"
+const version = "1.5"
 
 var verbose bool
 var dumpDir string
@@ -60,6 +60,7 @@ type Config struct {
 type app struct {
 	linkfile  string
 	mode      string // off | global | split
+	dnsMode   string // doh-all | doh-listed | router
 	socks     string
 	redirect  string
 	web       string
@@ -398,6 +399,7 @@ func main() {
 		redirect  = flag.String("redirect", "", "transparent TCP listen address, e.g. :12345 (needs nft REDIRECT)")
 		test      = flag.String("test", "", "dial host:port through the proxy and print result")
 		mode      = flag.String("mode", "off", "off | global | split")
+		dnsMode   = flag.String("dns-mode", dnsModeDoHAll, "doh-all | doh-listed | router")
 		web       = flag.String("web", "", "web UI listen address, e.g. :8080 (empty to disable)")
 		webpass   = flag.String("webpass", "", "web UI password (empty = no auth)")
 		dns       = flag.String("dns", "127.0.0.1:5353", "split-mode DNS proxy listen address")
@@ -419,6 +421,17 @@ func main() {
 	verbose = *vflag
 	dumpDir = *dump
 
+	if *mode != "off" && *mode != "global" && *mode != "split" {
+		log.Fatalf("invalid mode %q", *mode)
+	}
+	if !validDNSMode(*dnsMode) {
+		log.Fatalf("invalid DNS mode %q (want doh-all, doh-listed, or router)", *dnsMode)
+	}
+	if *dnsMode == dnsModeRouter && *mode == "split" {
+		log.Printf("DNS mode router disables split routing; using mode=off")
+		*mode = "off"
+	}
+
 	// Test mode: get config from -link or UCI active
 	if *test != "" {
 		var rawLink string
@@ -437,6 +450,7 @@ func main() {
 			a := &app{
 				linkfile:  *linkfile,
 				mode:      *mode,
+				dnsMode:   *dnsMode,
 				socks:     *socks,
 				redirect:  *redirect,
 				web:       *web,
@@ -516,6 +530,7 @@ func main() {
 	a := &app{
 		linkfile:  *linkfile,
 		mode:      *mode,
+		dnsMode:   *dnsMode,
 		socks:     *socks,
 		redirect:  *redirect,
 		web:       *web,
@@ -590,9 +605,9 @@ func main() {
 		}()
 	}
 
-	if *mode == "split" {
-		// The DNS proxy needs no lists, so it starts immediately; the matcher is
-		// filled in the background and lists start matching within a few seconds.
+	if *mode == "split" && usesLocalDNS(*dnsMode) {
+		// The local DNS proxy starts immediately; the matcher is filled in the
+		// background and lists start matching within a few seconds.
 		if err := a.startDNS(*dns); err != nil {
 			log.Fatalf("dns: %v", err)
 		}

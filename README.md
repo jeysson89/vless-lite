@@ -6,7 +6,7 @@
 Бинарник: **8.6 МиБ**; пакет `.apk`/`.ipk` — ~3.2 МБ, после установки во flash
 остаётся ~4.6 МБ.
 
-## Возможности (v1.4)
+## Возможности (v1.5)
 
 ### Туннели и интерфейс
 
@@ -58,6 +58,7 @@ Reality реализован **без uTLS**: собственный миним�
 - Inbound: SOCKS5 (любой адрес), transparent TCP (nft REDIRECT + SO_ORIGINAL_DST).
 - **Веб-интерфейс на русском** (`net/http`, встроен в бинарник, по умолчанию `:8080`).
 - **Раздельное туннелирование по спискам** forkop-lists: совпавшие домены идут через туннель, остальное — напрямую.
+- **Три DNS-режима**: DoH для всех запросов, DoH только для доменов из списков или системный DNS OpenWrt без локального прокси.
 - Протокол VLESS реализован с нуля; списки парсятся стандартными `encoding/json` + `regexp`.
 
 ## Как работает раздельный режим (mode=split)
@@ -67,10 +68,17 @@ Reality реализован **без uTLS**: собственный миним�
 1. Клиент слушает собственный DNS на `127.0.0.1:5353`; dnsmasq форвардит туда все запросы
    (`uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#5353'` + `noresolv=1`, иначе dnsmasq
    параллельно спрашивает провайдерский резолвер и подмешивает его ответы).
-2. Имя совпало со списком (или со своим списком) → DNS **через туннель** (DoTCP к `1.1.1.1:53`),
-   полученные A-IP добавляются в nft-сет `inet vless proxyset` (`flags interval; auto-merge`).
-3. Имя не совпало → DNS **через DoH** (`https://8.8.8.8/dns-query`), с откатом на UDP к
-   `-upstream`, если DoH недоступен. Провайдер не видит и не подменяет эти запросы.
+2. Имя совпало со списком (или со своим списком) → A-IP из DNS-ответа добавляются
+   в nft-сет `inet vless proxyset` (`flags interval; auto-merge`) и идут через туннель.
+3. Как именно резолвятся имена, задаёт режим DNS (`dns_mode`):
+   - `doh-all` (по умолчанию) — **все** запросы идут через DoH; A-ответы списочных
+     доменов маркируются для прокси. Отката на UDP нет: при сбое DoH клиент получает
+     SERVFAIL, чтобы запрос не ушёл провайдеру.
+   - `doh-listed` — через DoH резолвятся только домены из списков и «Своих сайтов»
+     (их A-ответы маркируются); остальные имена идут напрямую по UDP к `dns_upstream`.
+   - `router` — локальный DNS-прокси и DoH выключены, используется штатный DNS OpenWrt.
+     Этот режим несовместим с маршрутизацией по спискам: при сохранении `mode`
+     переключается на `off` (глобальный режим остаётся доступен).
 4. nft редиректит только TCP к IP из `proxyset` на прозрачный порт `:12345` → туннель.
    CIDR из включённых списков (telegram, cloudflare и т.п.) прелоадятся в `proxyset` сразу.
 5. IPv6 из списков не проксируется (списки — v4); это поведение фиксированное.
@@ -103,8 +111,8 @@ go build -trimpath -ldflags "-s -w" -o vlessclient_mipsle .
 
 | Платформа | Файл | Установка |
 |---|---|---|
-| OpenWrt 24.10 (opkg) | [`vless-lite_1.4.0-r1_mipsel_24kc.ipk`](dist/vless-lite_1.4.0-r1_mipsel_24kc.ipk) | `opkg install vless-lite_*.ipk` |
-| OpenWrt 25 (apk) | [`vless-lite-1.4.0-r1.apk`](dist/vless-lite-1.4.0-r1.apk) | `apk add --allow-untrusted vless-lite-*.apk` |
+| OpenWrt 24.10 (opkg) | [`vless-lite_1.5.0-r1_mipsel_24kc.ipk`](dist/vless-lite_1.5.0-r1_mipsel_24kc.ipk) | `opkg install vless-lite_*.ipk` |
+| OpenWrt 25 (apk) | [`vless-lite-1.5.0-r1.apk`](dist/vless-lite-1.5.0-r1.apk) | `apk add --allow-untrusted vless-lite-*.apk` |
 
 Установка одной командой (сама определяет apk/opkg и качает пакет с одного из
 зеркал, если `github.com` недоступен):
@@ -113,7 +121,7 @@ go build -trimpath -ldflags "-s -w" -o vlessclient_mipsle .
 wget -O - https://raw.githubusercontent.com/jeysson89/vless-lite/main/install.sh | sh
 ```
 
-Параметры установщика: `--version 1.4.0-r1`, `--file /tmp/pkg.apk` (локальный
+Параметры установщика: `--version 1.5.0-r1`, `--file /tmp/pkg.apk` (локальный
 файл), `--uninstall` (удаляет пакет, конфиг `/etc/config/vless` сохраняется).
 
 Пакет содержит демон, `vless-fw`, init-скрипт, пункт меню, ucode-шаблон и
@@ -151,23 +159,29 @@ vlessclient -link 'vless://uuid@host:port?security=tls&sni=...' \
 ```
 
 Флаги режима split:
-- `-dns 127.0.0.1:5353` — адрес DNS-перехватчика;
-- `-doh https://8.8.8.8/dns-query,https://1.1.1.1/dns-query` — DNS-over-HTTPS для прямых
-  запросов (RFC 8484, список через запятую; пусто = выключить и ходить только по UDP);
-- `-upstream 1.1.1.1:53` — резервный UDP-резолвер, если DoH недоступен;
-- `-tunnel 1.1.1.1:53` — DNS для сматчившихся имён (через туннель);
+- `-dns-mode doh-all | doh-listed | router` — политика DNS (см. ниже);
+- `-dns 127.0.0.1:5353` — адрес локального DNS-прокси;
+- `-doh https://8.8.8.8/dns-query,https://1.1.1.1/dns-query` — DNS-over-HTTPS
+  (RFC 8484, список через запятую; пусто = DoH недоступен);
+- `-upstream 1.1.1.1:53` — UDP-резолвер для несовпавших имён в режиме `doh-listed`;
+- `-tunnel 1.1.1.1:53` — оставлен для совместимости (в новых режимах не используется);
 - `-lists-dir /etc/vless/lists` — каталог JSON списков;
 - `-lists-conf /etc/vless/lists.conf` — включённые списки (по одному на строку, SIGHUP = перезагрузить);
 - `-custom-domains /etc/vless/custom-domains` — свои домены (по одному в строке);
 - `-custom-ips /etc/vless/custom-ips` — свои IP/CIDR (IPv4, по одному в строке);
 - `-listbase https://cdn.jsdelivr.net/gh/ushan0v/forkop-lists@release` — базовый URL загрузки.
 
-DoH по умолчанию включён: прямые запросы уходят на `8.8.8.8` по HTTPS, поэтому блокировки
-и подмена DNS провайдером на них не действуют. Если DoH не проходит, клиент пишет в лог
-`doh: …; falling back to <upstream>` и запрашивает обычный UDP-резолвер.
+Политики DNS:
+- `doh-all` — DoH для всех запросов, включая домены из списков. Ответы для списочных
+  имён маркируются в `proxyset` и идут через туннель. UDP-fallback отсутствует: сбой DoH
+  возвращает SERVFAIL.
+- `doh-listed` — DoH только для доменов из списков и «Своих сайтов»; остальные имена
+  резолвятся напрямую по UDP к `-upstream`.
+- `router` — локальный DNS-прокси не запускается, DoH не используется, DNS остаётся
+  штатному OpenWrt. Маршрутизация по спискам при этом отключается (`mode=off`).
 
-Проверено на практике (провайдер блокирует `1.1.1.1`): прямые запросы теперь идут через DoH
-на `8.8.8.8`, это поле в UI не нужно. Если хотите свой DoH, задайте список в UCI:
+DoH по умолчанию — `doh-all`: провайдер не видит DNS-запросы и не может их подменить.
+Список DoH-серверов задаётся в UCI:
 
 ```sh
 uci set vless.main.doh='https://dns.google/dns-query'
@@ -191,6 +205,7 @@ scp vlessclient_mipsle root@192.168.1.1:/usr/bin/vlessclient
 
 uci set vless.main.enabled='1'
 uci set vless.main.mode='split'          # off | global | split
+uci set vless.main.dns_mode='doh-all'    # doh-all | doh-listed | router
 uci set vless.main.web=':8080'
 uci set vless.main.webpass=''            # пароль веб-интерфейса (пусто=без пароля)
 uci commit vless
@@ -200,7 +215,7 @@ uci commit vless
 
 ### Туннели в UCI
 
-Источник истины для v1.4 — секции `config tunnel`. Ссылка `vless://` или `ss://` хранится
+Источник истины для v1.5 — секции `config tunnel`. Ссылка `vless://` или `ss://` хранится
 целиком, имя и включение — отдельными опциями. `active` указывает выбранный туннель,
 `auto=1` включает автовыбор самого быстрого.
 
