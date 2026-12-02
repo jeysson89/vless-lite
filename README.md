@@ -6,7 +6,7 @@
 Бинарник: **8.7 МиБ**; пакет `.apk`/`.ipk` — ~3.2 МБ, после установки во flash
 остаётся ~4.6 МБ.
 
-## Возможности (v1.9)
+## Возможности (v1.9.1)
 
 ### Туннели и интерфейс
 
@@ -103,8 +103,19 @@ Reality реализован **без uTLS**: собственный миним�
 4. nft редиректит только TCP к IP из `proxyset` на прозрачный порт `:12345` → туннель.
    CIDR из включённых списков (telegram, cloudflare и т.п.) прелоадятся в `proxyset` сразу.
 5. IPv6 из списков не проксируется (списки — v4); это поведение фиксированное.
+   При `drop6=1` (по умолчанию) клиент отвечает на **любые** AAAA-запросы пустым
+   NOERROR, чтобы телефоны не пробовали недоступный IPv6 и сразу шли по A.
 
 Это работает без дополнительных пакетов и без изменения клиентских устройств.
+
+### Проверка интернета на устройствах
+
+Android, iOS и Windows проверяют Wi-Fi запросом к своему серверу (`www.google.com`,
+`connectivitycheck.gstatic.com`, `captive.apple.com` и т.п.). В сетях с фильтрацией
+такой запрос напрямую обрывается, и телефон показывает «Подключено, нет интернета»,
+хотя приложения через туннель (Telegram) работают. Поэтому эти адреса встроены в
+маршрутизацию: они всегда резолвятся через DoH и их IP попадают в `proxyset`, так что
+проверка проходит через туннель.
 
 ### Устойчивость списков и DNS
 
@@ -117,6 +128,10 @@ Reality реализован **без uTLS**: собственный миним�
 - `vless-fw` перезапускает dnsmasq отложенно и проверяет, что он поднялся (до 5
   попыток, результат в логе: `vless-fw: dnsmasq up` / `FAILED`), чтобы одиночный
   сбой не оставлял LAN без DNS.
+- Проверяется не только UCI, но и конфигурация реально запущенного dnsmasq
+  (`server=127.0.0.1#5353` и `no-resolv`). После обновления пакета или неудачного
+  рестарта демон мог остаться со старым конфигом и пускать LAN напрямую к DNS
+  провайдера — тогда списочные домены перестают проксироваться.
 
 ## Сборка
 
@@ -132,8 +147,8 @@ go build -trimpath -ldflags "-s -w" -o vlessclient_mipsle .
 
 | Платформа | Файл | Установка |
 |---|---|---|
-| OpenWrt 24.10 (opkg) | [`vless-lite_1.9.0-r1_mipsel_24kc.ipk`](dist/vless-lite_1.9.0-r1_mipsel_24kc.ipk) | `opkg install vless-lite_*.ipk` |
-| OpenWrt 25 (apk) | [`vless-lite-1.9.0-r1.apk`](dist/vless-lite-1.9.0-r1.apk) | `apk add --allow-untrusted vless-lite-*.apk` |
+| OpenWrt 24.10 (opkg) | [`vless-lite_1.9.1-r1_mipsel_24kc.ipk`](dist/vless-lite_1.9.1-r1_mipsel_24kc.ipk) | `opkg install vless-lite_*.ipk` |
+| OpenWrt 25 (apk) | [`vless-lite-1.9.1-r1.apk`](dist/vless-lite-1.9.1-r1.apk) | `apk add --allow-untrusted vless-lite-*.apk` |
 
 Установка одной командой (сама определяет apk/opkg и качает пакет с одного из
 зеркал, если `github.com` недоступен):
@@ -142,7 +157,7 @@ go build -trimpath -ldflags "-s -w" -o vlessclient_mipsle .
 wget -O - https://raw.githubusercontent.com/jeysson89/vless-lite/main/install.sh | sh
 ```
 
-Параметры установщика: `--version 1.9.0-r1`, `--file /tmp/pkg.apk` (локальный
+Параметры установщика: `--version 1.9.1-r1`, `--file /tmp/pkg.apk` (локальный
 файл), `--uninstall` (удаляет пакет, конфиг `/etc/config/vless` сохраняется).
 
 Пакет содержит демон, `vless-fw`, init-скрипт, пункт меню, ucode-шаблон и

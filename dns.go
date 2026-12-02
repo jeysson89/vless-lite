@@ -55,6 +55,14 @@ func usesLocalDNS(mode string) bool {
 	return mode == dnsModeDoHAll || mode == dnsModeDoHListed
 }
 
+// shouldDropAAAA reports whether an AAAA query must be answered with an empty
+// NOERROR response. When drop6 is on the router has no usable IPv6 path, so
+// returning AAAA for any public name only makes clients try a dead address
+// first (Android then reports "no internet" while IPv4 apps like Telegram work).
+func shouldDropAAAA(drop6 bool, qtype uint16) bool {
+	return drop6 && qtype == 28
+}
+
 func (a *app) resolveDNS(q []byte, matched bool) ([]byte, error) {
 	switch dnsRoute(a.dnsMode, matched) {
 	case "doh":
@@ -265,7 +273,7 @@ func (s *dnsSrv) handle(q []byte, addr net.Addr) {
 	a := s.app
 	matched := a.currentMatcher().matchName(qname)
 
-	if matched && qtype == 28 && a.drop6 { // AAAA and drop6 -> no v6, let client fall back to A
+	if shouldDropAAAA(a.drop6, qtype) { // no v6, let clients use A
 		s.respond(addr, replyWithRcode(q, 0))
 		return
 	}

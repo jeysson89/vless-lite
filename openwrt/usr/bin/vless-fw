@@ -83,6 +83,18 @@ dnsmasq_has_forward() {
 	uci -q get dhcp.@dnsmasq[0].server 2>/dev/null | grep -q '127\.0\.0\.1#5353'
 }
 
+# dnsmasq_config_current checks the config of the *running* dnsmasq, not just
+# UCI. After a package upgrade or a failed restart the daemon can keep an old
+# config that still uses the ISP resolvers; LAN clients then bypass the split
+# resolver, so blocked domains (youtube etc.) fail while Telegram still works.
+dnsmasq_config_current() {
+	conf=$(ps w 2>/dev/null |
+		awk '/[d]nsmasq/ {for (i = 1; i < NF; i++) if ($i == "-C") {print $(i + 1); exit}}')
+	[ -n "$conf" ] || return 1
+	grep -q '^server=127\.0\.0\.1#5353$' "$conf" 2>/dev/null &&
+		grep -q '^no-resolv$' "$conf" 2>/dev/null
+}
+
 # dnsmasq_apply queues one deferred dnsmasq restart.
 #
 # A restart takes ~4 s on this router and also re-triggers the WAN DHCP client.
@@ -116,14 +128,19 @@ dnsmasq_apply() {
 		# used to leave the whole LAN without DNS (and forced a reboot), so
 		# retry a few times before giving up.
 		n=0
+		ok=0
 		while [ $n -lt 5 ]; do
 			/etc/init.d/dnsmasq restart >/dev/null 2>&1
 			sleep 2
-			pgrep dnsmasq >/dev/null 2>&1 && break
+			if pgrep dnsmasq >/dev/null 2>&1 &&
+				{ ! dnsmasq_has_forward || dnsmasq_config_current; }; then
+				ok=1
+				break
+			fi
 			n=$((n + 1))
 			sleep 2
 		done
-		if pgrep dnsmasq >/dev/null 2>&1; then
+		if [ $ok = 1 ]; then
 			logger -t vless "vless-fw: dnsmasq up"
 		else
 			logger -t vless "vless-fw: dnsmasq FAILED to start"
@@ -134,8 +151,10 @@ dnsmasq_apply() {
 }
 
 dnsmasq_up() {
-	# Already pointing at us (e.g. only the device lists changed): nothing to do.
-	if dnsmasq_has_forward && [ "$(uci -q get dhcp.@dnsmasq[0].noresolv)" = "1" ]; then
+	# Already pointing at us (e.g. only the device lists changed) *and* the
+	# running daemon actually has that config: nothing to do.
+	if dnsmasq_has_forward && [ "$(uci -q get dhcp.@dnsmasq[0].noresolv)" = "1" ] &&
+		dnsmasq_config_current; then
 		return 0
 	fi
 	uci -q delete dhcp.@dnsmasq[0].server

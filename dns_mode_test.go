@@ -66,6 +66,24 @@ func TestMarkDNSAnswer(t *testing.T) {
 	}
 }
 
+func TestShouldDropAAAA(t *testing.T) {
+	cases := []struct {
+		drop6 bool
+		qtype uint16
+		want  bool
+	}{
+		{true, 28, true},
+		{true, 1, false},
+		{false, 28, false},
+		{false, 1, false},
+	}
+	for _, c := range cases {
+		if got := shouldDropAAAA(c.drop6, c.qtype); got != c.want {
+			t.Errorf("shouldDropAAAA(%v, %d) = %v, want %v", c.drop6, c.qtype, got, c.want)
+		}
+	}
+}
+
 func TestEffectiveRouteMode(t *testing.T) {
 	cases := []struct {
 		mode, dnsMode, want string

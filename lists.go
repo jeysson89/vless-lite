@@ -216,6 +216,17 @@ func (a *app) reloadLists() {
 		st.Files[n] = true
 		total += c
 	}
+	// Connectivity-check hosts are always proxied. Android validates Wi-Fi by
+	// fetching https://www.google.com/generate_204; on a censored network that
+	// request is reset when it goes out directly, so the phone reports
+	// "connected, no internet" even though proxied apps (Telegram) work.
+	// Keeping the probes inside the tunnel makes the system status truthful.
+	if br := builtinRules(); br != nil {
+		lists = append(lists, br)
+		c := len(br.domain) + len(br.suffix) + len(br.kw)
+		st.Counts["builtin"] = c
+		total += c
+	}
 	// Custom user rules are always active, independent of the downloaded lists.
 	if cu := a.customRules(); cu != nil {
 		lists = append(lists, cu)
@@ -267,6 +278,32 @@ func readLines(path string) []string {
 		out = append(out, line)
 	}
 	return out
+}
+
+// builtinRules returns hosts that must always go through the tunnel. They are
+// the OS captive-portal / connectivity probes: if they resolve directly on a
+// filtered network the probe fails and the device shows "no internet" while
+// proxied apps keep working. Entries are suffix matches so subdomains are
+// covered too.
+func builtinRules() *ruleList {
+	names := []string{
+		"www.google.com",                         // Android HTTPS probe
+		"connectivitycheck.gstatic.com",          // Android HTTP probe
+		"connectivitycheck.android.com",          // Android
+		"clients3.google.com",                    // Android (legacy)
+		"captive.apple.com",                      // iOS / macOS
+		"www.msftconnecttest.com",                // Windows
+		"www.msftncsi.com",                       // Windows
+		"connectivitycheck.platform.hicloud.com", // Huawei
+		"connect.rom.miui.com",                   // Xiaomi
+		"detectportal.firefox.com",               // Firefox
+		"nmcheck.gnome.org",                      // GNOME
+	}
+	rl := &ruleList{Name: "builtin", domain: map[string]struct{}{}, suffix: map[string]struct{}{}}
+	for _, n := range names {
+		rl.suffix[n] = struct{}{}
+	}
+	return rl
 }
 
 // customRules parses the user's own domain and IP lists.

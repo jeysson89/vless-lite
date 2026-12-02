@@ -4,7 +4,7 @@
 #   wget -O - https://raw.githubusercontent.com/jeysson89/vless-lite/main/install.sh | sh
 #
 # Options:
-#   --version VER   install a specific release (default: 1.9.0-r1)
+#   --version VER   install a specific release (default: 1.9.1-r1)
 #   --file PATH     install a package that is already on the router
 #   --uninstall     remove the package (the config is kept)
 #   -h, --help      show this help
@@ -15,7 +15,7 @@
 set -eu
 
 REPO="jeysson89/vless-lite"
-VERSION="1.9.0-r1"
+VERSION="1.9.1-r1"
 PKG=""
 DO_UNINSTALL=0
 
