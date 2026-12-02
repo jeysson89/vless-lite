@@ -15,6 +15,11 @@
 	let host = http.getenv('HTTP_HOST') || '192.168.1.1';
 	host = replace(host, /:\d+$/, '');
 
+	// Optional API password. Empty by default: access is already gated by the
+	// LuCI login. When set, it is injected below so the browser never prompts.
+	let pass = '';
+	try { pass = uci.get('vless', 'main', 'webpass') || ''; } catch (e) {}
+
 	let secure = (http.getenv('HTTPS') == 'on');
 -%}
 
@@ -243,6 +248,7 @@
 
 <script>
 	window.VLESS_API_BASE = 'http://{{ host }}:{{ web }}/api';
+	window.VLESS_WEBPASS = {{ sprintf('%J', pass) }};
 </script>
 <script src="http://{{ host }}:{{ web }}/app.js"></script>
 

@@ -1,9 +1,7 @@
 package main
 
 import (
-	"crypto/rand"
 	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -143,31 +141,6 @@ func bindWebAddr(addr string) string {
 	return addr
 }
 
-// loadOrCreateWebPassword returns the API password. When the user did not set
-// one, a random password is generated once and stored next to the lists, so a
-// fresh install is never left with an unauthenticated API.
-func loadOrCreateWebPassword(dir string) string {
-	path := dir + "/webpass"
-	if b, err := os.ReadFile(path); err == nil {
-		if p := strings.TrimSpace(string(b)); p != "" {
-			return p
-		}
-	}
-	buf := make([]byte, 12)
-	if _, err := rand.Read(buf); err != nil {
-		log.Printf("web password: %v", err)
-		return ""
-	}
-	p := hex.EncodeToString(buf)
-	if err := os.MkdirAll(dir, 0755); err == nil {
-		if err := writeTextFile(path, p+"\n", 0600); err != nil {
-			log.Printf("web password: cannot write %s: %v", path, err)
-		}
-	}
-	log.Printf("web: generated password in %s", path)
-	return p
-}
-
 // routerDNS returns the resolvers the router itself uses. In global mode the
 // client does not touch DNS at all, so the UI shows these instead of DoH.
 func routerDNS() []string {
@@ -237,7 +210,8 @@ func (a *app) serveWeb(addr, pass string) error {
 			h(w, r)
 		}
 	}
-	mux.HandleFunc("/", auth(a.handleIndex))
+	// No standalone UI: unknown paths (including "/") get a plain 404. The
+	// web port exists only to serve the API and app.js to the LuCI page.
 	mux.HandleFunc("/app.js", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
@@ -280,33 +254,6 @@ func (a *app) serveWeb(addr, pass string) error {
 	}
 	log.Printf("web ui on %s", addr)
 	return srv.Serve(ln)
-}
-
-// handleIndex sends browsers to the native LuCI page: there is no standalone
-// UI anymore, the web port only serves the API and app.js for LuCI.
-func (a *app) handleIndex(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
-		http.NotFound(w, r)
-		return
-	}
-	// Redirect to the address the client actually connected to, never to a
-	// Host header supplied by the caller (which would allow an open redirect).
-	host := ""
-	if la, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
-		if h, _, err := net.SplitHostPort(la.String()); err == nil {
-			host = h
-		}
-	}
-	if host == "" {
-		host = r.Host
-		if h, _, err := net.SplitHostPort(host); err == nil {
-			host = h
-		}
-	}
-	if strings.Contains(host, ":") {
-		host = "[" + host + "]"
-	}
-	http.Redirect(w, r, "http://"+host+"/cgi-bin/luci/admin/services/Free-World", http.StatusFound)
 }
 
 func (a *app) handleStatus(w http.ResponseWriter, r *http.Request) {

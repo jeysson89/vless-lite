@@ -19,7 +19,7 @@ SRC = HERE.parent
 OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else SRC / "dist"
 
 NAME = "vless-lite"
-VER = "1.9.2-r1"
+VER = "1.9.3-r1"
 ARCH = "mipsel_24kc"
 MTIME = int(time.time())
 

@@ -27,7 +27,9 @@
 		var headers = { "Content-Type": "application/x-www-form-urlencoded" };
 		var extra = opts.headers || {};
 		for (var k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) headers[k] = extra[k];
-		var pass = sessionStorage.getItem("vless_webpass") || "";
+		// Injected by the LuCI template when a password is configured, so the
+		// normal flow never asks the user for it.
+		var pass = window.VLESS_WEBPASS || sessionStorage.getItem("vless_webpass") || "";
 		if (pass) headers["Authorization"] = "Basic " + btoa("admin:" + pass);
 		return fetch(API + path, {
 			method: opts.method,
@@ -37,7 +39,7 @@
 			cache: "no-store"
 		}).then(function (r) {
 			if (r.status === 401 && !retried) {
-				var p = window.prompt("Пароль API (файл /etc/vless/webpass)");
+				var p = window.prompt("Пароль API (опция vless.main.webpass)");
 				if (p) {
 					sessionStorage.setItem("vless_webpass", p);
 					return api(path, opts, true);

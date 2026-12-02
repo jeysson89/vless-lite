@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,7 +21,7 @@ import (
 	"time"
 )
 
-const version = "1.9.2"
+const version = "1.9.3"
 
 var verbose bool
 var dumpDir string
@@ -476,7 +475,7 @@ func main() {
 		mode      = flag.String("mode", "off", "off | global | split")
 		dnsMode   = flag.String("dns-mode", dnsModeDoHListed, "doh-all | doh-listed | router")
 		web       = flag.String("web", "", "web UI listen address, e.g. :8080 (empty to disable)")
-		webpass   = flag.String("webpass", "", "web UI password (empty = generate and store in <lists-dir>/../webpass)")
+		webpass   = flag.String("webpass", "", "web UI password (empty = no auth, LuCI login only)")
 		dns       = flag.String("dns", "127.0.0.1:5353", "split-mode DNS proxy listen address")
 		upstream  = flag.String("upstream", "1.1.1.1:53", "direct DNS resolver for non-listed names")
 		tunnel    = flag.String("tunnel", "1.1.1.1:53", "DNS resolver reached via the tunnel")
@@ -602,12 +601,6 @@ func main() {
 		if err != nil {
 			log.Fatalf("read link: %v", err)
 		}
-	}
-
-	// Never expose an unauthenticated API: generate a password once when the
-	// operator did not configure one.
-	if *webpass == "" && *web != "" {
-		*webpass = loadOrCreateWebPassword(filepath.Dir(*listsDir))
 	}
 
 	a := &app{
