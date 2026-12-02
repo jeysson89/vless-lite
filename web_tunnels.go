@@ -19,7 +19,7 @@ func (a *app) handleTunnelAdd(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if err := r.ParseForm(); err != nil {
+	if err := parseForm(w, r); err != nil {
 		jsonOut(w, map[string]any{"ok": false, "error": "invalid form"})
 		return
 	}
@@ -43,7 +43,7 @@ func (a *app) handleTunnelUpdate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if err := r.ParseForm(); err != nil {
+	if err := parseForm(w, r); err != nil {
 		jsonOut(w, map[string]any{"ok": false, "error": "invalid form"})
 		return
 	}
@@ -67,7 +67,7 @@ func (a *app) handleTunnelDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if err := r.ParseForm(); err != nil {
+	if err := parseForm(w, r); err != nil {
 		jsonOut(w, map[string]any{"ok": false, "error": "invalid form"})
 		return
 	}
@@ -88,7 +88,7 @@ func (a *app) handleTunnelSelect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if err := r.ParseForm(); err != nil {
+	if err := parseForm(w, r); err != nil {
 		jsonOut(w, map[string]any{"ok": false, "error": "invalid form"})
 		return
 	}
@@ -112,7 +112,7 @@ func (a *app) handleAutoToggle(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if err := r.ParseForm(); err != nil {
+	if err := parseForm(w, r); err != nil {
 		jsonOut(w, map[string]any{"ok": false, "error": "invalid form"})
 		return
 	}
@@ -129,7 +129,7 @@ func (a *app) handleTunnelToggle(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if err := r.ParseForm(); err != nil {
+	if err := parseForm(w, r); err != nil {
 		jsonOut(w, map[string]any{"ok": false, "error": "invalid form"})
 		return
 	}

@@ -207,7 +207,9 @@ func (c *Config) dialXHTTPReality() (net.Conn, error) {
 
 func (c *Config) dialXHTTPTLS() (net.Conn, error) {
 	cfg := &tls.Config{
-		ServerName:         c.xhttpTLSName(),
+		ServerName: c.xhttpTLSName(),
+		// Certificate chains are commonly self-signed on proxy nodes; the
+		// VLESS layer provides the actual authentication.
 		InsecureSkipVerify: true,
 		MinVersion:         tls.VersionTLS12,
 	}
@@ -291,6 +293,11 @@ func (c *Config) newXHTTPConn(tr *http.Transport, scheme string) (net.Conn, erro
 			pw.CloseWithError(err)
 			return
 		}
+		if x.closed.Load() {
+			resp.Body.Close()
+			x.respCh <- xhttpResponse{err: net.ErrClosed}
+			return
+		}
 		x.respCh <- xhttpResponse{resp: resp}
 	}()
 	return x, nil
@@ -314,7 +321,10 @@ type xhttpConn struct {
 	wmu sync.Mutex
 
 	rbuf []byte
-	rerr error
+	// scratch is reused between reads; Read is called for every chunk and a
+	// fresh 32 KiB allocation each time churns the router's GC.
+	scratch []byte
+	rerr    error
 
 	dlMu    sync.Mutex
 	dlTimer *time.Timer
@@ -364,7 +374,11 @@ func (x *xhttpConn) Read(p []byte) (int, error) {
 			x.rerr = err
 			return 0, err
 		}
-		buf := make([]byte, 32*1024)
+		buf := x.scratch
+		if buf == nil {
+			buf = make([]byte, 32*1024)
+			x.scratch = buf
+		}
 		n, err := resp.Body.Read(buf)
 		if n > 0 {
 			x.rbuf = buf[:n]
@@ -394,6 +408,15 @@ func (x *xhttpConn) Close() error {
 			x.resp.Body.Close()
 		}
 		x.respMu.Unlock()
+		// A response may have arrived but never been consumed by Read; drain
+		// the channel so its body is closed too.
+		select {
+		case r := <-x.respCh:
+			if r.resp != nil {
+				r.resp.Body.Close()
+			}
+		default:
+		}
 		x.tr.CloseIdleConnections()
 		x.setDeadline(time.Time{})
 	})

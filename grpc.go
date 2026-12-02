@@ -226,7 +226,9 @@ func (c *Config) dialGRPCTLS() (net.Conn, error) {
 		DisableKeepAlives:   true,
 		MaxIdleConns:        1,
 		TLSClientConfig: &tls.Config{
-			ServerName:         sni,
+			ServerName: sni,
+			// Same as the plain TLS transport: the tunnel authenticates the
+			// server, and self-signed node certificates must keep working.
 			InsecureSkipVerify: true,
 			NextProtos:         []string{"h2"},
 			MinVersion:         tls.VersionTLS12,

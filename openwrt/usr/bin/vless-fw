@@ -65,7 +65,13 @@ all_hosts() {
 }
 
 resolve_hosts() {
-	for h in "$@"; do
+	{
+		if [ "$#" -gt 0 ]; then
+			printf '%s\n' "$@"
+		else
+			cat
+		fi
+	} | while IFS= read -r h; do
 		[ -n "$h" ] || continue
 		# An IP literal in a link must be exempted as is; nslookup on it would
 		# only return a PTR record and the address would be dropped.
@@ -222,7 +228,7 @@ add_exempts() {
 	[ -s $HOSTS_CACHE ] && cached=$(grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' $HOSTS_CACHE)
 	ips=$cached
 	if [ -z "$ips" ]; then
-		ips=$(resolve_hosts $(all_hosts))
+		ips=$(all_hosts | resolve_hosts)
 		printf '%s\n' $ips > $HOSTS_CACHE 2>/dev/null
 	fi
 	for ip in $ips; do
@@ -231,7 +237,7 @@ add_exempts() {
 	done
 	# refresh the cache without delaying the firewall setup; keep old addresses
 	# too, so a transient DNS failure never drops a node exemption
-	( fresh=$(resolve_hosts $(all_hosts))
+	( fresh=$(all_hosts | resolve_hosts)
 	  [ -n "$fresh" ] && { cat $HOSTS_CACHE 2>/dev/null; printf '%s\n' $fresh; } |
 		grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | sort -u > $HOSTS_CACHE ) >/dev/null 2>&1 &
 	logger -t vless "vless-fw: $1, servers=$(printf '%s ' $ips)"

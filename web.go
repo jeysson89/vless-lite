@@ -1,13 +1,17 @@
 package main
 
 import (
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -65,8 +69,103 @@ func readJSON(path string) (string, error) {
 
 func jsonOut(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	json.NewEncoder(w).Encode(v)
+}
+
+// maxFormBytes caps how much a single request may send. The UI only posts
+// short forms and a few custom rules, so 1 MiB is generous.
+const maxFormBytes = 1 << 20
+
+// parseForm reads a form with a hard size limit. Callers must not call
+// r.ParseForm themselves before this, otherwise the limit is bypassed.
+func parseForm(w http.ResponseWriter, r *http.Request) error {
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+	}
+	return r.ParseForm()
+}
+
+// validListName reports whether n is a safe list identifier. It is used for
+// both file names and URLs: only [a-z0-9_-] is allowed, so a name can never
+// escape listsDir or break out of the wget argument.
+func validListName(n string) bool {
+	if n == "" || len(n) > 64 {
+		return false
+	}
+	for i := 0; i < len(n); i++ {
+		c := n[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// originAllowed checks the browser Origin header. The LuCI page is served from
+// the router on port 80 and calls the API on another port, so only the
+// hostname is compared, not the port. Requests without Origin (scripts,
+// curl) pass the check; they still need Basic auth when a password is set.
+func originAllowed(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return strings.EqualFold(u.Hostname(), host)
+}
+
+// bindWebAddr narrows a wildcard listen address to the LAN address so the API
+// is not reachable from WAN. Explicit host addresses are left untouched.
+func bindWebAddr(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	if host != "" && host != "0.0.0.0" && host != "::" {
+		return addr
+	}
+	if ip := uciGet("network.lan.ipaddr"); ip != "" {
+		if i := strings.IndexByte(ip, '/'); i >= 0 {
+			ip = ip[:i]
+		}
+		if net.ParseIP(ip) != nil {
+			return net.JoinHostPort(ip, port)
+		}
+	}
+	return addr
+}
+
+// loadOrCreateWebPassword returns the API password. When the user did not set
+// one, a random password is generated once and stored next to the lists, so a
+// fresh install is never left with an unauthenticated API.
+func loadOrCreateWebPassword(dir string) string {
+	path := dir + "/webpass"
+	if b, err := os.ReadFile(path); err == nil {
+		if p := strings.TrimSpace(string(b)); p != "" {
+			return p
+		}
+	}
+	buf := make([]byte, 12)
+	if _, err := rand.Read(buf); err != nil {
+		log.Printf("web password: %v", err)
+		return ""
+	}
+	p := hex.EncodeToString(buf)
+	if err := os.MkdirAll(dir, 0755); err == nil {
+		if err := writeTextFile(path, p+"\n", 0600); err != nil {
+			log.Printf("web password: cannot write %s: %v", path, err)
+		}
+	}
+	log.Printf("web: generated password in %s", path)
+	return p
 }
 
 // routerDNS returns the resolvers the router itself uses. In global mode the
@@ -110,10 +209,24 @@ func (a *app) serveWeb(addr, pass string) error {
 			h(w, r)
 		}
 	}
-	// CORS preflight
+	// cors applies the browser checks to every API handler: the LuCI page is
+	// served from port 80 and calls this API on another port, so the hostname
+	// is compared rather than the full origin.
 	cors := func(h http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Access-Control-Allow-Origin", "*")
+			if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+				http.Error(w, "cross-site", http.StatusForbidden)
+				return
+			}
+			origin := r.Header.Get("Origin")
+			if origin != "" {
+				if !originAllowed(r) {
+					http.Error(w, "origin", http.StatusForbidden)
+					return
+				}
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Add("Vary", "Origin")
+			}
 			if r.Method == http.MethodOptions {
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
@@ -127,7 +240,6 @@ func (a *app) serveWeb(addr, pass string) error {
 	mux.HandleFunc("/", auth(a.handleIndex))
 	mux.HandleFunc("/app.js", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Write(appJS)
 	})
@@ -152,10 +264,15 @@ func (a *app) serveWeb(addr, pass string) error {
 	mux.HandleFunc("/api/monitor", cors(auth(a.handleMonitor)))
 	mux.HandleFunc("/api/test", cors(auth(a.handleTest)))
 
+	addr = bindWebAddr(addr)
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      10 * time.Minute, // list downloads are synchronous
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -172,12 +289,22 @@ func (a *app) handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	host := r.Host
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		if strings.Contains(h, ":") {
-			h = "[" + h + "]"
+	// Redirect to the address the client actually connected to, never to a
+	// Host header supplied by the caller (which would allow an open redirect).
+	host := ""
+	if la, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
+		if h, _, err := net.SplitHostPort(la.String()); err == nil {
+			host = h
 		}
-		host = h
+	}
+	if host == "" {
+		host = r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
 	}
 	http.Redirect(w, r, "http://"+host+"/cgi-bin/luci/admin/services/Free-World", http.StatusFound)
 }
@@ -314,7 +441,10 @@ func (a *app) handleSave(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "post", http.StatusMethodNotAllowed)
 		return
 	}
-	r.ParseForm()
+	if err := parseForm(w, r); err != nil {
+		jsonOut(w, map[string]any{"ok": false, "error": "invalid form"})
+		return
+	}
 	f := r.Form
 
 	if l := strings.TrimSpace(f.Get("link")); l != "" && a.uciConf == "" {
@@ -343,10 +473,6 @@ func (a *app) handleSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mode = effectiveRouteMode(mode, dnsMode)
-	if err := r.ParseForm(); err != nil {
-		jsonOut(w, map[string]any{"ok": false, "error": "invalid form"})
-		return
-	}
 	conf := a.uciConf
 	if conf == "" {
 		conf = "vless"
@@ -373,7 +499,7 @@ func (a *app) handleSave(w http.ResponseWriter, r *http.Request) {
 	uciSet(conf+".main", "drop6", "1")
 	uciSet(conf+".main", "mode", mode)
 	uciSet(conf+".main", "dns_mode", dnsMode)
-	uciCommit()
+	uciCommit(conf)
 	jsonOut(w, map[string]any{"ok": true, "restarting": true, "mode": mode, "dns_mode": dnsMode})
 	scheduleRestart()
 }
@@ -383,16 +509,20 @@ func (a *app) handleListSave(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "post", http.StatusMethodNotAllowed)
 		return
 	}
-	if err := r.ParseForm(); err != nil {
+	if err := parseForm(w, r); err != nil {
 		jsonOut(w, map[string]any{"ok": false, "error": "invalid form"})
 		return
+	}
+	known := make(map[string]bool, len(knownLists))
+	for _, n := range knownLists {
+		known[n] = true
 	}
 	picked := strings.Split(r.Form.Get("enabled"), ",")
 	var list []string
 	seen := map[string]bool{}
 	for _, n := range picked {
 		n = strings.TrimSpace(n)
-		if n == "" || seen[n] {
+		if n == "" || seen[n] || !validListName(n) || !known[n] {
 			continue
 		}
 		seen[n] = true
@@ -402,18 +532,21 @@ func (a *app) handleListSave(w http.ResponseWriter, r *http.Request) {
 		jsonOut(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	a.reloadLists()
 	missing := []string{}
 	for _, n := range list {
 		if fileSize(a.listsDir+"/"+n+".json") == 0 {
 			missing = append(missing, n)
 		}
 	}
+	// Reload once, after any downloads: a reload parses every list and takes
+	// minutes on this CPU, so doing it before and after fetchLists doubles it.
 	if len(missing) > 0 {
 		results := a.fetchLists(missing)
+		a.reloadLists()
 		jsonOut(w, map[string]any{"ok": true, "fetched": results})
 		return
 	}
+	a.reloadLists()
 	jsonOut(w, map[string]any{"ok": true})
 }
 
@@ -491,7 +624,7 @@ func (a *app) handleCustom(w http.ResponseWriter, r *http.Request) {
 		ips, _ := os.ReadFile(a.customIPs)
 		jsonOut(w, map[string]any{"domains": string(dom), "ips": string(ips)})
 	case http.MethodPost:
-		if err := r.ParseForm(); err != nil {
+		if err := parseForm(w, r); err != nil {
 			jsonOut(w, map[string]any{"ok": false, "error": "invalid form"})
 			return
 		}
@@ -529,7 +662,7 @@ func (a *app) fetchLists(names []string, progress ...func(string)) map[string]st
 	results := map[string]string{}
 	os.MkdirAll(a.listsDir, 0755)
 	report("manifest")
-	if out, err := runSh(fmt.Sprintf("wget -q -T 40 -O '%s/manifest.json.tmp' '%s/manifest.json'", a.listsDir, a.listBase)); err != nil || out != "" {
+	if err := wgetTo(a.listBase+"/manifest.json", a.listsDir+"/manifest.json.tmp"); err != nil {
 		results["manifest"] = "err"
 	} else {
 		if fileSize(a.listsDir+"/manifest.json.tmp") == 0 {
@@ -541,9 +674,13 @@ func (a *app) fetchLists(names []string, progress ...func(string)) map[string]st
 	}
 	for _, n := range names {
 		report(n)
+		if !validListName(n) {
+			results[n] = "err:name"
+			continue
+		}
 		dst := a.listsDir + "/" + n + ".json"
 		tmp := dst + ".tmp"
-		if out, err := runSh(fmt.Sprintf("wget -q -T 40 -O '%s' '%s/%s.json'", tmp, a.listBase, n)); err != nil || out != "" {
+		if err := wgetTo(a.listBase+"/"+n+".json", tmp); err != nil {
 			results[n] = "err"
 			continue
 		}
@@ -554,13 +691,43 @@ func (a *app) fetchLists(names []string, progress ...func(string)) map[string]st
 		os.Rename(tmp, dst)
 		results[n] = "ok"
 	}
-	a.reloadLists()
 	return results
+}
+
+// validDialHost keeps the test endpoint from being used to dial arbitrary
+// loopback/link-local targets or malformed ports.
+func validDialHost(host string) bool {
+	h, p, err := net.SplitHostPort(host)
+	if err != nil || h == "" || len(h) > 253 {
+		return false
+	}
+	port, err := strconv.Atoi(p)
+	if err != nil || port < 1 || port > 65535 {
+		return false
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsMulticast() {
+			return false
+		}
+	}
+	for i := 0; i < len(h); i++ {
+		c := h[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '-' || c == ':' || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func (a *app) handleTest(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "post", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := parseForm(w, r); err != nil {
+		jsonOut(w, map[string]any{"ok": false, "error": "invalid form"})
 		return
 	}
 	host := strings.TrimSpace(r.FormValue("host"))
@@ -569,6 +736,10 @@ func (a *app) handleTest(w http.ResponseWriter, r *http.Request) {
 	}
 	if !strings.Contains(host, ":") {
 		host += ":443"
+	}
+	if !validDialHost(host) {
+		jsonOut(w, map[string]any{"ok": false, "error": "bad host"})
+		return
 	}
 	start := time.Now()
 	conn, err := a.open(host)

@@ -151,7 +151,7 @@ func (a *app) handleDevices(w http.ResponseWriter, r *http.Request) {
 			"lists_use": a.mode == "global" || a.mode == "split",
 		})
 	case http.MethodPost:
-		if err := r.ParseForm(); err != nil {
+		if err := parseForm(w, r); err != nil {
 			jsonOut(w, map[string]any{"ok": false, "error": "invalid form"})
 			return
 		}

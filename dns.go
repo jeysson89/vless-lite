@@ -66,7 +66,20 @@ func shouldDropAAAA(drop6 bool, qtype uint16) bool {
 func (a *app) resolveDNS(q []byte, matched bool) ([]byte, error) {
 	switch dnsRoute(a.dnsMode, matched) {
 	case "doh":
-		return a.dohResolve(q)
+		resp, err := a.dohResolve(q)
+		if err == nil {
+			return resp, nil
+		}
+		// DoH failed: resolve through the tunnel instead of leaking the query
+		// to the ISP. dns_tunnel is documented for exactly this case.
+		if a.tunnelEnd != "" {
+			if tresp, terr := a.dnsOverTunnel(q); terr == nil {
+				return tresp, nil
+			} else if verbose {
+				log.Printf("dns tunnel: %v", terr)
+			}
+		}
+		return nil, err
 	case "udp":
 		return a.dnsUDP(q)
 	default:
@@ -106,8 +119,17 @@ func skipDNSName(b []byte, off int) (int, bool) {
 	}
 }
 
+// maxDNSNameDepth stops compression-pointer loops: a malicious packet can make
+// a pointer reference itself, which would otherwise recurse until stack
+// overflow and crash the whole daemon.
+const maxDNSNameDepth = 16
+
 func readDNSName(b []byte, off int) (string, int, bool) {
-	if off >= len(b) {
+	return readDNSNameDepth(b, off, 0)
+}
+
+func readDNSNameDepth(b []byte, off, depth int) (string, int, bool) {
+	if depth > maxDNSNameDepth || off < 0 || off >= len(b) {
 		return "", off, false
 	}
 	l := int(b[off])
@@ -116,7 +138,7 @@ func readDNSName(b []byte, off int) (string, int, bool) {
 			return "", off, false
 		}
 		pt := int(b[off]&0x3F)<<8 | int(b[off+1])
-		name, _, ok := readDNSName(b, pt)
+		name, _, ok := readDNSNameDepth(b, pt, depth+1)
 		return name, off + 2, ok
 	}
 	off++
@@ -137,7 +159,7 @@ func readDNSName(b []byte, off int) (string, int, bool) {
 				return "", off, false
 			}
 			pt := int(b[off]&0x3F)<<8 | int(b[off+1])
-			tail, _, ok := readDNSName(b, pt)
+			tail, _, ok := readDNSNameDepth(b, pt, depth+1)
 			if !ok {
 				return "", off, false
 			}
@@ -166,6 +188,33 @@ func parseDNSQuestion(q []byte) (id uint16, qname string, qtype uint16, ok bool)
 	}
 	qtype = binary.BigEndian.Uint16(q[off : off+2])
 	return id, name, qtype, true
+}
+
+// validDNSResponse checks that a datagram is really the answer to q: same ID,
+// QR bit set, and the same question echoed back. Without this a spoofed UDP
+// packet accepted by the kernel could poison the response.
+func validDNSResponse(q, r []byte) bool {
+	if len(r) < 12 || len(q) < 12 || r[2]&0x80 == 0 {
+		return false
+	}
+	if binary.BigEndian.Uint16(q[0:2]) != binary.BigEndian.Uint16(r[0:2]) {
+		return false
+	}
+	// Error responses from a few resolvers have QDCOUNT=0. Accept only a bare
+	// error (no answers): otherwise a forged packet could inject A records
+	// that extractA would mark in proxyset.
+	if binary.BigEndian.Uint16(r[4:6]) == 0 {
+		return r[3]&0x0F != 0 && binary.BigEndian.Uint16(r[6:8]) == 0
+	}
+	qid, qname, qtype, ok := parseDNSQuestion(q)
+	if !ok {
+		return false
+	}
+	rid, rname, rtype, rok := parseDNSQuestion(r)
+	if !rok {
+		return false
+	}
+	return qid == rid && qtype == rtype && strings.EqualFold(qname, rname)
 }
 
 // extractA records the IPv4 addresses of A answers in a response.
@@ -208,17 +257,20 @@ func extractA(r []byte) ([]net.IP, []byte, bool) {
 }
 
 // replyWithRcode turns a received query into a response with the given rcode
-// (echoes the question, zero answers). Safe for SERVFAIL/NODATA.
+// (echoes the question, zero answers). RD is preserved and RA is set, which
+// clients expect from a recursive resolver; EDNS/OPT (if any) is copied as-is
+// because the whole query is echoed.
 func replyWithRcode(q []byte, rcode int) []byte {
+	if len(q) < 12 {
+		return nil
+	}
 	out := make([]byte, len(q))
 	copy(out, q)
-	out[2] = 0x80 // QR + (RA set below)
-	out[3] = (out[3] & 0x70) | byte(rcode&0xF)
-	// ANCOUNT = 0
-	out[6], out[7] = 0, 0
-	if rcode == 0 {
-		out[3] |= 0x80 // RA
-	}
+	// QR set, keep opcode and RD, clear AA/TC.
+	out[2] = 0x80 | (q[2] & 0x79)
+	// RA set, keep CD, clear AD, set rcode.
+	out[3] = 0x80 | (q[3] & 0x10) | byte(rcode&0xF)
+	out[6], out[7] = 0, 0 // ANCOUNT
 	return out
 }
 
@@ -227,18 +279,23 @@ func replyWithRcode(q []byte, rcode int) []byte {
 type dnsSrv struct {
 	pc  net.PacketConn
 	app *app
+	sem chan struct{} // caps concurrent queries; nil means unlimited
 }
 
 type dnsResolver interface {
 	resolveDNS([]byte, bool) ([]byte, error)
 }
 
+// maxDNSConcurrent bounds how many queries are handled at once. Each query may
+// wait up to 5s on DoH, so an unbounded fan-out would exhaust a small router.
+const maxDNSConcurrent = 64
+
 func (a *app) startDNS(addr string) error {
 	pc, err := net.ListenPacket("udp", addr)
 	if err != nil {
 		return err
 	}
-	s := &dnsSrv{pc: pc, app: a}
+	s := &dnsSrv{pc: pc, app: a, sem: make(chan struct{}, maxDNSConcurrent)}
 	go s.loop()
 	log.Printf("dns on %s (split mode)", addr)
 	return nil
@@ -253,6 +310,19 @@ func (s *dnsSrv) loop() {
 		}
 		q := make([]byte, n)
 		copy(q, buf[:n])
+		if s.sem != nil {
+			select {
+			case s.sem <- struct{}{}:
+			default:
+				// Overloaded: drop the datagram instead of growing goroutines.
+				continue
+			}
+			go func() {
+				defer func() { <-s.sem }()
+				s.handle(q, addr)
+			}()
+			continue
+		}
 		go s.handle(q, addr)
 	}
 }
@@ -315,23 +385,8 @@ func (s *dnsSrv) handle(q []byte, addr net.Addr) {
 	s.respond(addr, resp)
 }
 
-// dnsDirect resolves the query over DoH (RFC 8484) and falls back to plain UDP
-// if every DoH endpoint fails. DoH avoids ISP-level DNS tampering and blocked
-// resolvers; endpoints may be IP literals, so no bootstrap lookup is needed.
-func (a *app) dnsDirect(q []byte) ([]byte, error) {
-	if len(a.dohURLs) > 0 {
-		resp, err := a.dohResolve(q)
-		if err == nil {
-			return resp, nil
-		}
-		if verbose {
-			log.Printf("doh: %v; falling back to %s", err, a.upstream)
-		}
-	}
-	return a.dnsUDP(q)
-}
-
-// dnsUDP forwards the raw query to the configured upstream via UDP.
+// dnsUDP forwards the raw query to the configured upstream via UDP and keeps
+// reading until a matching answer arrives (spoofed datagrams are ignored).
 func (a *app) dnsUDP(q []byte) ([]byte, error) {
 	conn, err := net.DialTimeout("udp", a.upstream, 4*time.Second)
 	if err != nil {
@@ -343,18 +398,25 @@ func (a *app) dnsUDP(q []byte) ([]byte, error) {
 		return nil, err
 	}
 	buf := make([]byte, 4096)
-	n, err := conn.Read(buf)
-	if err != nil {
-		return nil, err
+	for {
+		n, err := conn.Read(buf)
+		if err != nil {
+			return nil, err
+		}
+		resp := append([]byte(nil), buf[:n]...)
+		if validDNSResponse(q, resp) {
+			return resp, nil
+		}
 	}
-	return buf[:n], nil
 }
 
 var dohClient = &http.Client{
 	Timeout: 5 * time.Second,
 	Transport: &http.Transport{
-		ForceAttemptHTTP2: true,
-		DisableKeepAlives: true,
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        8,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     90 * time.Second,
 	},
 }
 
@@ -399,8 +461,8 @@ func dohPost(q []byte, endpoint string) ([]byte, error) {
 	if len(body) < 12 {
 		return nil, errors.New("doh: short response")
 	}
-	if len(q) >= 2 && (body[0] != q[0] || body[1] != q[1]) {
-		return nil, errors.New("doh: response id mismatch")
+	if !validDNSResponse(q, body) {
+		return nil, errors.New("doh: response does not match the query")
 	}
 	return body, nil
 }
@@ -431,6 +493,9 @@ func (a *app) dnsOverTunnel(q []byte) ([]byte, error) {
 	resp := make([]byte, ln)
 	if _, err := io.ReadFull(conn, resp); err != nil {
 		return nil, err
+	}
+	if !validDNSResponse(q, resp) {
+		return nil, errors.New("dns tunnel: response does not match the query")
 	}
 	return resp, nil
 }

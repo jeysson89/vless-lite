@@ -111,6 +111,8 @@ func loadRuleList(name, path string) (*ruleList, error) {
 
 func buildMatcher(lists []*ruleList) *matcher {
 	m := &matcher{full: map[string]struct{}{}, suffix: map[string]struct{}{}}
+	kwSeen := map[string]struct{}{}
+	reSeen := map[string]struct{}{}
 	for _, l := range lists {
 		for k := range l.domain {
 			m.full[k] = struct{}{}
@@ -118,8 +120,23 @@ func buildMatcher(lists []*ruleList) *matcher {
 		for k := range l.suffix {
 			m.suffix[k] = struct{}{}
 		}
-		m.kw = append(m.kw, l.kw...)
-		m.regex = append(m.regex, l.regex...)
+		// Several lists often share the same keyword/regex; matching each one
+		// once per DNS query is wasted work on a slow CPU.
+		for _, k := range l.kw {
+			if _, ok := kwSeen[k]; ok {
+				continue
+			}
+			kwSeen[k] = struct{}{}
+			m.kw = append(m.kw, k)
+		}
+		for _, re := range l.regex {
+			s := re.String()
+			if _, ok := reSeen[s]; ok {
+				continue
+			}
+			reSeen[s] = struct{}{}
+			m.regex = append(m.regex, re)
+		}
 		m.cidrv4 = append(m.cidrv4, l.cidrv4...)
 	}
 	return m
@@ -170,6 +187,9 @@ func readEnabledLists(path string) []string {
 	for _, line := range strings.Split(string(b), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if !validListName(line) {
 			continue
 		}
 		out = append(out, line)

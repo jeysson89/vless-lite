@@ -6,7 +6,7 @@
 Бинарник: **8.7 МиБ**; пакет `.apk`/`.ipk` — ~3.2 МБ, после установки во flash
 остаётся ~4.6 МБ.
 
-## Возможности (v1.9.1)
+## Возможности (v1.9.2)
 
 ### Туннели и интерфейс
 
@@ -16,6 +16,20 @@
 - Нативная страница LuCI с вкладками **Статус / Туннели / Маршрутизация / Мониторинг / Лог**; iframe не используется. Standalone-страницы нет: `:8080` отдаёт только API и `app.js`, корень редиректит в LuCI.
 - Вкладка «Статус» показывает версию приложения, активный туннель и режим, число туннелей (рабочих/всего) и авто-выбор, адрес сервера с задержкой, SOCKS/REDIRECT, политику DNS и загруженные списки с числом доменов.
 - Старый `/etc/vless.link` поддерживается как fallback, если UCI-секций туннелей ещё нет.
+
+### Безопасность (1.9.2)
+
+- API защищён Basic-паролем; при пустом `webpass` пароль генерируется один раз в
+  `/etc/vless/webpass` (0600). Запросы с чужим `Origin`/`Sec-Fetch-Site` отклоняются,
+  тело формы ограничено 1 МиБ, у HTTP-сервера заданы таймауты и лимит заголовков.
+- При пустом хосте или `0.0.0.0` API слушает LAN-адрес из `network.lan.ipaddr`, а не WAN.
+- Имена списков проверяются (`[a-z0-9_-]`), `wget` запускается без shell.
+- Удалять/переключать можно только существующие секции туннелей; `commit` идёт в реальный
+  конфиг, ошибки UCI не игнорируются.
+- DNS: лимит глубины compression-pointer, семафор на 64 запроса, проверка ID/вопроса в
+  ответах; при сбое DoH запрос уходит по TCP через туннель, без UDP-утечки.
+- Файлы настроек пишутся атомарно (temp + fsync + rename), вывод в UI экранируется,
+  динамический набор `proxyset` ограничен по размеру.
 
 | Транспорт | Статус |
 |---|---|
@@ -147,8 +161,8 @@ go build -trimpath -ldflags "-s -w" -o vlessclient_mipsle .
 
 | Платформа | Файл | Установка |
 |---|---|---|
-| OpenWrt 24.10 (opkg) | [`vless-lite_1.9.1-r1_mipsel_24kc.ipk`](dist/vless-lite_1.9.1-r1_mipsel_24kc.ipk) | `opkg install vless-lite_*.ipk` |
-| OpenWrt 25 (apk) | [`vless-lite-1.9.1-r1.apk`](dist/vless-lite-1.9.1-r1.apk) | `apk add --allow-untrusted vless-lite-*.apk` |
+| OpenWrt 24.10 (opkg) | [`vless-lite_1.9.2-r1_mipsel_24kc.ipk`](dist/vless-lite_1.9.2-r1_mipsel_24kc.ipk) | `opkg install vless-lite_*.ipk` |
+| OpenWrt 25 (apk) | [`vless-lite-1.9.2-r1.apk`](dist/vless-lite-1.9.2-r1.apk) | `apk add --allow-untrusted vless-lite-*.apk` |
 
 Установка одной командой (сама определяет apk/opkg и качает пакет с одного из
 зеркал, если `github.com` недоступен):
@@ -157,7 +171,7 @@ go build -trimpath -ldflags "-s -w" -o vlessclient_mipsle .
 wget -O - https://raw.githubusercontent.com/jeysson89/vless-lite/main/install.sh | sh
 ```
 
-Параметры установщика: `--version 1.9.1-r1`, `--file /tmp/pkg.apk` (локальный
+Параметры установщика: `--version 1.9.2-r1`, `--file /tmp/pkg.apk` (локальный
 файл), `--uninstall` (удаляет пакет, конфиг `/etc/config/vless` сохраняется).
 
 Пакет содержит демон, `vless-fw`, init-скрипт, пункт меню, ucode-шаблон и
@@ -200,7 +214,7 @@ vlessclient -link 'vless://uuid@host:port?security=tls&sni=...' \
 - `-doh https://8.8.8.8/dns-query,https://1.1.1.1/dns-query` — DNS-over-HTTPS
   (RFC 8484, список через запятую; пусто = DoH недоступен);
 - `-upstream 1.1.1.1:53` — UDP-резолвер для несовпавших имён в режиме `doh-listed`;
-- `-tunnel 1.1.1.1:53` — оставлен для совместимости (в новых режимах не используется);
+- `-tunnel 1.1.1.1:53` — DNS-сервер, к которому запрос уходит по TCP через туннель, если DoH недоступен;
 - `-lists-dir /etc/vless/lists` — каталог JSON списков;
 - `-lists-conf /etc/vless/lists.conf` — включённые списки (по одному на строку, SIGHUP = перезагрузить);
 - `-custom-domains /etc/vless/custom-domains` — свои домены (по одному в строке);
@@ -209,8 +223,9 @@ vlessclient -link 'vless://uuid@host:port?security=tls&sni=...' \
 
 Политики DNS:
 - `doh-all` — DoH для всех запросов, включая домены из списков. Ответы для списочных
-  имён маркируются в `proxyset` и идут через туннель. UDP-fallback отсутствует: сбой DoH
-  возвращает SERVFAIL.
+  имён маркируются в `proxyset` и идут через туннель. Прямого UDP-fallback нет: если DoH
+  недоступен, запрос уходит по TCP через туннель (`-tunnel`), а при его сбое возвращается
+  SERVFAIL — утечки DNS провайдеру не происходит.
 - `doh-listed` — DoH только для доменов из списков и «Своих сайтов»; остальные имена
   резолвятся напрямую по UDP к `-upstream`.
 - `router` — локальный DNS-прокси не запускается, DoH не используется, DNS остаётся
@@ -247,8 +262,8 @@ uci set vless.main.dns_mode='doh-listed' # doh-all | doh-listed | router
 uci set vless.main.probe_interval='180'  # интервал автопроверки, секунды
 uci set vless.main.mon_graph='0'         # график трафика в мониторинге (1/0)
 uci set vless.main.mon_flows='0'         # отслеживание соединений (1/0)
-uci set vless.main.web=':8080'
-uci set vless.main.webpass=''            # пароль веб-интерфейса (пусто=без пароля)
+uci set vless.main.web=':8080'           # если хост пустой/0.0.0.0 — слушаем LAN-адрес
+uci set vless.main.webpass=''            # пусто = сгенерировать пароль в /etc/vless/webpass
 uci commit vless
 /etc/init.d/vless enable
 /etc/init.d/vless start
@@ -286,6 +301,12 @@ uci commit vless
 `uci set vless.main.socks='0.0.0.0:1080'`.
 Страница управления: http://192.168.1.1/cgi-bin/luci/admin/services/Free-World (корень `:8080`
 редиректит туда же).
+
+API защищён паролем: если `webpass` пуст, демон один раз генерирует случайный пароль и
+сохраняет его в `/etc/vless/webpass` (права 0600). Пароль спрашивается в интерфейсе при
+первом запросе. Если в `web` указан только порт (`:8080`) или `0.0.0.0`, демон слушает
+LAN-адрес из `network.lan.ipaddr`, а не все интерфейсы; для явного адреса используйте
+`uci set vless.main.web='192.168.1.1:8080'`.
 
 ## Нативная страница LuCI (Services → Free World)
 

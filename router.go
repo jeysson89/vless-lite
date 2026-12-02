@@ -2,14 +2,48 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
 
+// writeTextFile replaces a file atomically: readers either see the old content
+// or the complete new one, never a truncated file after a crash or power loss.
 func writeTextFile(path, content string, perm os.FileMode) error {
-	return os.WriteFile(path, []byte(content), perm)
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	cleanup := func() {
+		if tmp != "" {
+			os.Remove(tmp)
+		}
+	}
+	defer cleanup()
+	if _, err := f.WriteString(content); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, perm); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	tmp = ""
+	return nil
 }
 
 func readTextFile(path string) string {
@@ -34,12 +68,45 @@ func runSh(line string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-func uciSet(section, key, val string) {
-	exec.Command("uci", "set", section+"."+key+"="+val).Run()
+// uciGet returns a UCI option, or "" if uci is unavailable.
+func uciGet(key string) string {
+	out, err := exec.Command("uci", "-q", "get", key).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
-func uciCommit() {
-	runSh("uci commit vless")
+// uciSet stores one option. Errors are logged instead of silently ignored.
+func uciSet(section, key, val string) {
+	if out, err := exec.Command("uci", "set", section+"."+key+"="+val).CombinedOutput(); err != nil {
+		log.Printf("uci set %s.%s: %v %s", section, key, err, strings.TrimSpace(string(out)))
+	}
+}
+
+// uciCommit commits the given config name, not a hardcoded one.
+func uciCommit(conf string) error {
+	if conf == "" {
+		conf = "vless"
+	}
+	out, err := exec.Command("uci", "commit", conf).CombinedOutput()
+	if err != nil {
+		log.Printf("uci commit %s: %v %s", conf, err, strings.TrimSpace(string(out)))
+	}
+	return err
+}
+
+// wgetTo downloads url into dst without a shell, so neither the URL nor the
+// destination can be interpreted as shell syntax.
+func wgetTo(url, dst string) error {
+	out, err := exec.Command("wget", "-q", "-T", "40", "-O", dst, url).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("wget: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	if s := strings.TrimSpace(string(out)); s != "" {
+		return fmt.Errorf("wget: %s", s)
+	}
+	return nil
 }
 
 func overlayFreeKB() string {

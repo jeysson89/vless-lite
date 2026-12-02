@@ -49,7 +49,7 @@ func (a *app) handleSettings(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		a.writeSettings(w)
 	case http.MethodPost:
-		if err := r.ParseForm(); err != nil {
+		if err := parseForm(w, r); err != nil {
 			jsonOut(w, map[string]any{"ok": false, "error": "invalid form"})
 			return
 		}
@@ -91,7 +91,7 @@ func (a *app) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if changed && a.uciConf != "" {
-			uciCommit()
+			uciCommit(a.uciConf)
 		}
 		a.writeSettings(w)
 	default:

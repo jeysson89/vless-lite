@@ -327,7 +327,9 @@ func (a *app) addTunnel(name, link string) (string, error) {
 			return "", err
 		}
 	}
-	uciCmd("commit", a.uciConf)
+	if _, err := uciCmd("commit", a.uciConf); err != nil {
+		return "", err
+	}
 	if err := a.loadTunnelsUCI(); err != nil {
 		return "", err
 	}
@@ -374,23 +376,50 @@ func (a *app) updateTunnel(id, name, link string) error {
 		if _, err := parseLink(link); err != nil {
 			return err
 		}
-		uciCmd("set", a.uciSection(id)+".link="+link)
+		if _, err := uciCmd("set", a.uciSection(id)+".link="+link); err != nil {
+			return err
+		}
 	}
 	if name != "" {
-		uciCmd("set", a.uciSection(id)+".name="+name)
+		if _, err := uciCmd("set", a.uciSection(id)+".name="+name); err != nil {
+			return err
+		}
 	}
-	uciCmd("commit", a.uciConf)
+	if _, err := uciCmd("commit", a.uciConf); err != nil {
+		return err
+	}
 	return a.loadTunnelsUCI()
 }
 
+func (a *app) hasTunnel(id string) bool {
+	if id == "" {
+		return false
+	}
+	a.tunMu.RLock()
+	defer a.tunMu.RUnlock()
+	for _, t := range a.tunnels {
+		if t.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *app) deleteTunnel(id string) error {
+	// Only real tunnel sections may be deleted: an arbitrary id could target
+	// the main config section (e.g. "main") and destroy the whole setup.
+	if !a.hasTunnel(id) {
+		return errors.New("unknown tunnel")
+	}
 	a.tunMu.RLock()
 	wasActive := a.activeID == id
 	a.tunMu.RUnlock()
 	if _, err := uciCmd("delete", a.uciSection(id)); err != nil {
 		return err
 	}
-	uciCmd("commit", a.uciConf)
+	if _, err := uciCmd("commit", a.uciConf); err != nil {
+		return err
+	}
 	if err := a.loadTunnelsUCI(); err != nil {
 		return err
 	}
@@ -399,14 +428,21 @@ func (a *app) deleteTunnel(id string) error {
 		id := a.activeID
 		a.tunMu.RUnlock()
 		if id != "" {
-			uciCmd("set", a.uciConf+".main.active="+id)
-			uciCmd("commit", a.uciConf)
+			if _, err := uciCmd("set", a.uciConf+".main.active="+id); err != nil {
+				return err
+			}
+			if _, err := uciCmd("commit", a.uciConf); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
 func (a *app) toggleTunnel(id string, enabled bool) error {
+	if !a.hasTunnel(id) {
+		return errors.New("unknown tunnel")
+	}
 	v := "0"
 	if enabled {
 		v = "1"
@@ -414,7 +450,9 @@ func (a *app) toggleTunnel(id string, enabled bool) error {
 	if _, err := uciCmd("set", a.uciSection(id)+".enabled="+v); err != nil {
 		return err
 	}
-	uciCmd("commit", a.uciConf)
+	if _, err := uciCmd("commit", a.uciConf); err != nil {
+		return err
+	}
 	if err := a.loadTunnelsUCI(); err != nil {
 		return err
 	}

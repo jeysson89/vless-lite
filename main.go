@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,7 +22,7 @@ import (
 	"time"
 )
 
-const version = "1.9.1"
+const version = "1.9.2"
 
 var verbose bool
 var dumpDir string
@@ -198,6 +199,9 @@ func (c *Config) openStream() (net.Conn, error) {
 		if len(alpn) == 0 {
 			alpn = []string{"h2", "http/1.1"}
 		}
+		// Server identity is authenticated by the VLESS/VMess layer; nodes
+		// routinely use self-signed certificates, so chain verification is
+		// intentionally skipped (Xray's "allowInsecure" behaviour).
 		tc := tls.Client(conn, &tls.Config{
 			ServerName:         sni,
 			InsecureSkipVerify: true,
@@ -347,6 +351,20 @@ func parseLink(link string) (*Config, error) {
 	return c, nil
 }
 
+// closeWriter is implemented by TCP and TLS connections.
+type closeWriter interface {
+	CloseWrite() error
+}
+
+// halfCloseWrite shuts down only the write side of c, letting the peer finish
+// reading. It returns false when c cannot be half-closed.
+func halfCloseWrite(c net.Conn) bool {
+	if cw, ok := c.(closeWriter); ok {
+		return cw.CloseWrite() == nil
+	}
+	return false
+}
+
 func pipe(a, b net.Conn, m *meter) {
 	type res struct {
 		dir string
@@ -392,12 +410,31 @@ func pipe(a, b net.Conn, m *meter) {
 	if verbose {
 		log.Printf("pipe %s closed: n=%d err=%v", r.dir, r.n, r.err)
 	}
-	a.Close()
-	b.Close()
-	r2 := <-done
+	// Signal EOF to the other direction without killing it: a full close here
+	// would truncate a response that is still being written.
+	dst := a
+	if r.dir == "up" {
+		dst = b
+	}
+	if !halfCloseWrite(dst) {
+		a.Close()
+		b.Close()
+	}
+	var r2 res
+	timer := time.NewTimer(30 * time.Second)
+	defer timer.Stop()
+	select {
+	case r2 = <-done:
+	case <-timer.C:
+		a.Close()
+		b.Close()
+		r2 = <-done
+	}
 	if verbose {
 		log.Printf("pipe %s closed: n=%d err=%v", r2.dir, r2.n, r2.err)
 	}
+	a.Close()
+	b.Close()
 }
 
 func handle(a *app, in net.Conn, target string) {
@@ -439,7 +476,7 @@ func main() {
 		mode      = flag.String("mode", "off", "off | global | split")
 		dnsMode   = flag.String("dns-mode", dnsModeDoHListed, "doh-all | doh-listed | router")
 		web       = flag.String("web", "", "web UI listen address, e.g. :8080 (empty to disable)")
-		webpass   = flag.String("webpass", "", "web UI password (empty = no auth)")
+		webpass   = flag.String("webpass", "", "web UI password (empty = generate and store in <lists-dir>/../webpass)")
 		dns       = flag.String("dns", "127.0.0.1:5353", "split-mode DNS proxy listen address")
 		upstream  = flag.String("upstream", "1.1.1.1:53", "direct DNS resolver for non-listed names")
 		tunnel    = flag.String("tunnel", "1.1.1.1:53", "DNS resolver reached via the tunnel")
@@ -565,6 +602,12 @@ func main() {
 		if err != nil {
 			log.Fatalf("read link: %v", err)
 		}
+	}
+
+	// Never expose an unauthenticated API: generate a password once when the
+	// operator did not configure one.
+	if *webpass == "" && *web != "" {
+		*webpass = loadOrCreateWebPassword(filepath.Dir(*listsDir))
 	}
 
 	a := &app{

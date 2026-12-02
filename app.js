@@ -14,12 +14,35 @@
 		return e;
 	}
 	function msg(id, text) { var e = $(id); if (e) e.textContent = text || ""; }
+	// esc escapes data interpolated into innerHTML. Tunnel names and links come
+	// from remote subscriptions, so they must never be treated as markup.
+	function esc(v) {
+		return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+			return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+		});
+	}
 
-	function api(path, opts) {
+	function api(path, opts, retried) {
 		opts = opts || {};
-		opts.headers = opts.headers || { "Content-Type": "application/x-www-form-urlencoded" };
-		opts.credentials = "same-origin";
-		return fetch(API + path, opts).then(function (r) {
+		var headers = { "Content-Type": "application/x-www-form-urlencoded" };
+		var extra = opts.headers || {};
+		for (var k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) headers[k] = extra[k];
+		var pass = sessionStorage.getItem("vless_webpass") || "";
+		if (pass) headers["Authorization"] = "Basic " + btoa("admin:" + pass);
+		return fetch(API + path, {
+			method: opts.method,
+			body: opts.body,
+			headers: headers,
+			credentials: "same-origin",
+			cache: "no-store"
+		}).then(function (r) {
+			if (r.status === 401 && !retried) {
+				var p = window.prompt("Пароль API (файл /etc/vless/webpass)");
+				if (p) {
+					sessionStorage.setItem("vless_webpass", p);
+					return api(path, opts, true);
+				}
+			}
 			return r.json().catch(function () { throw new Error("HTTP " + r.status); });
 		});
 	}
@@ -62,15 +85,15 @@
 			(dnsMode === "doh-all" ? "DoH для всех DNS-запросов" :
 			(dnsMode === "doh-listed" ? "DoH только для доменов из списков; остальные DNS напрямую" : "системный DNS OpenWrt, локальный DNS отключён"));
 		var h = "";
-		h += "<div><b>Версия приложения:</b> " + s.version + "</div>";
-		h += "<div class='row'><div><b>Туннель:</b> " + (s.active_tunnel || "—") + "</div><div><b>Режим:</b> " + mode + "</div></div>";
-		h += "<div><b>Туннелей:</b> " + s.tunnels_total + " (рабочих: " + s.tunnels_ok + ")" + (s.auto ? " · <b>авто-выбор включён</b>" : "");
-		h += "<div><b>Адрес сервера:</b> " + (s.link || "—") + (s.active_tunnel_ok ? " <span class='on'>● работает, " + s.active_tunnel_latency_ms + " мс</span>" : " <span class='off'>● не проверен/недоступен</span>") + "</div>";
-		h += "<div><b>SOCKS:</b> " + s.socks + " · <b>REDIRECT:</b> " + (s.redirect || "—") + "</div>";
+		h += "<div><b>Версия приложения:</b> " + esc(s.version) + "</div>";
+		h += "<div class='row'><div><b>Туннель:</b> " + esc(s.active_tunnel || "—") + "</div><div><b>Режим:</b> " + mode + "</div></div>";
+		h += "<div><b>Туннелей:</b> " + esc(s.tunnels_total) + " (рабочих: " + esc(s.tunnels_ok) + ")" + (s.auto ? " · <b>авто-выбор включён</b>" : "");
+		h += "<div><b>Адрес сервера:</b> " + esc(s.link || "—") + (s.active_tunnel_ok ? " <span class='on'>● работает, " + esc(s.active_tunnel_latency_ms) + " мс</span>" : " <span class='off'>● не проверен/недоступен</span>") + "</div>";
+		h += "<div><b>SOCKS:</b> " + esc(s.socks) + " · <b>REDIRECT:</b> " + esc(s.redirect || "—") + "</div>";
 		h += "<div><b>DNS:</b> " + dnsText + "</div>";
 		if (s.mode === "split") {
-			h += "<div><b>Списки:</b> " + (s.lists_loaded && s.lists_loaded.length ? s.lists_loaded.join(", ") : "—") +
-				" <span class='on'>(" + s.total_domains + " дом.)</span></div>";
+			h += "<div><b>Списки:</b> " + (s.lists_loaded && s.lists_loaded.length ? esc(s.lists_loaded.join(", ")) : "—") +
+				" <span class='on'>(" + esc(s.total_domains) + " дом.)</span></div>";
 		} else {
 			h += "<div><b>Списки:</b> не используются в режиме «" + (s.mode === "global" ? "глобальный" : "выключен") + "»</div>";
 		}
@@ -295,20 +318,20 @@
 		var h = "";
 		var dnsMode = s.dns_mode || "doh-listed";
 		if (dnsMode === "doh-all") {
-			h += "<div><b>Политика:</b> DoH для всех DNS-запросов (" + dnsHosts(s.doh) + "). При сбое DoH запрос завершится ошибкой, без UDP-fallback.</div>";
+			h += "<div><b>Политика:</b> DoH для всех DNS-запросов (" + esc(dnsHosts(s.doh)) + "). При сбое DoH запрос идёт по TCP через туннель, без UDP-fallback.</div>";
 			h += "<div><b>Списочные домены:</b> A-ответы DoH маркируются в proxyset и идут через туннель.</div>";
 		} else if (dnsMode === "doh-listed") {
-			h += "<div><b>Политика:</b> DoH только для совпавших доменов; остальные идут напрямую по UDP к " + (s.upstream || "резолверу роутера") + ".</div>";
+			h += "<div><b>Политика:</b> DoH только для совпавших доменов; остальные идут напрямую по UDP к " + esc(s.upstream || "резолверу роутера") + ".</div>";
 			h += "<div><b>Списочные домены:</b> A-ответы DoH маркируются в proxyset и идут через туннель.</div>";
 		} else {
-			h += "<div><b>Политика:</b> системный DNS OpenWrt (" + rdns + "); локальный DNS и DoH отключены.</div>";
+			h += "<div><b>Политика:</b> системный DNS OpenWrt (" + esc(rdns) + "); локальный DNS и DoH отключены.</div>";
 			h += "<div class='sub'>Маршрутизация по спискам отключена; можно выбрать «Глобальный» или «Выключен».</div>";
 		}
 		if (s.mode !== "split" && dnsMode !== "router") {
 			h += "<div class='sub'>Выбранная политика DNS применяется в режиме «По спискам»; сейчас DNS идёт через роутер.</div>";
 		}
 		if (s.mode === "split" && dnsMode !== "router") {
-			h += "<div><b>Локальный DNS-прокси:</b> " + (s.dns || "—") + " <span class='on'>включён</span></div>";
+			h += "<div><b>Локальный DNS-прокси:</b> " + esc(s.dns || "—") + " <span class='on'>включён</span></div>";
 			if (s.drop6) h += "<div class='sub'>IPv6 не проксируется: AAAA-запросы для списочных доменов отбрасываются.</div>";
 		} else if (s.mode === "global") {
 			h += "<div class='sub'>Режим «Глобальный»: весь TCP-трафик маршрутизируется через туннель.</div>";

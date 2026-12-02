@@ -227,6 +227,19 @@ func (m *monitor) accountLocked(f *flowStat) {
 }
 
 func (m *monitor) tick() {
+	// lanDevices shells out to `ip neigh`; never hold m.mu while doing it,
+	// otherwise begin/finish/handleMonitor block for the whole call.
+	m.mu.Lock()
+	refresh := time.Since(m.lastDev) > 15*time.Second
+	if refresh {
+		m.lastDev = time.Now()
+	}
+	m.mu.Unlock()
+	var devs []deviceInfo
+	if refresh {
+		devs = lanDevices()
+	}
+
 	m.mu.Lock()
 	for f := range m.active {
 		m.accountLocked(f)
@@ -245,11 +258,10 @@ func (m *monitor) tick() {
 			m.samples = m.samples[len(m.samples)-monSamples:]
 		}
 	}
-	if time.Since(m.lastDev) > 15*time.Second {
-		m.lastDev = time.Now()
+	if refresh {
 		m.hosts = map[string]string{}
 		m.macs = map[string]string{}
-		for _, d := range lanDevices() {
+		for _, d := range devs {
 			m.hosts[d.IP] = d.Host
 			m.macs[d.IP] = d.MAC
 		}

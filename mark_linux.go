@@ -25,6 +25,10 @@ var (
 	markDynReady bool
 )
 
+// maxMarkDyn bounds the dynamic address set. It is rebuilt from DNS answers
+// and persisted to /tmp; without a cap it would grow for the whole uptime.
+const maxMarkDyn = 32768
+
 // markEnsureSet creates the nft table and the proxyset (idempotent).
 func markEnsureSet() {
 	exec.Command("nft", "add", "table", "inet", "vless").Run()
@@ -48,6 +52,9 @@ func markLoadDynLocked() {
 		ip := strings.TrimSpace(sc.Text())
 		if ip != "" {
 			markDyn[ip] = struct{}{}
+		}
+		if len(markDyn) >= maxMarkDyn {
+			break
 		}
 	}
 }
@@ -117,6 +124,10 @@ func markAddIPs(ips []string) {
 		}
 		if _, ok := markDyn[ip]; ok {
 			continue
+		}
+		if len(markDyn) >= maxMarkDyn {
+			log.Printf("proxyset: dynamic set is full (%d), not adding %s", len(markDyn), ip)
+			break
 		}
 		markDyn[ip] = struct{}{}
 		fresh = append(fresh, ip)

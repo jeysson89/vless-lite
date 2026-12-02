@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/binary"
+	"errors"
 	"io"
 	"log"
 	"net"
@@ -17,6 +18,16 @@ type readerConn struct {
 }
 
 func (c *readerConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+// CloseWrite forwards the half-close to the wrapped connection. Without it the
+// embedded net.Conn interface does not expose CloseWrite, so pipe would fall
+// back to a full close and truncate a response still being written.
+func (c *readerConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return errors.New("readerConn: CloseWrite not supported")
+}
 
 func handleSocks(a *app, conn net.Conn, verbose bool) {
 	defer conn.Close()
@@ -92,5 +103,14 @@ func handleSocks(a *app, conn net.Conn, verbose bool) {
 		out.Close()
 		return
 	}
-	pipe(&readerConn{Conn: conn, r: br}, out, nil)
+	var fl *flowStat
+	var m *meter
+	if a.mon != nil {
+		fl = a.mon.begin(clientIP(conn), target)
+		m = fl.m
+	}
+	pipe(&readerConn{Conn: conn, r: br}, out, m)
+	if a.mon != nil {
+		a.mon.finish(fl)
+	}
 }
