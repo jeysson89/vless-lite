@@ -166,26 +166,26 @@ func grpcPath(service string) string {
 	return "/" + strings.Join(parts, "/") + "/" + url.PathEscape(tun)
 }
 
-// openGRPC establishes the stream and sends the VLESS request header on it.
+// dialGRPC establishes a gRPC byte stream without writing a proxy header.
 // TLS (ALPN h2) and plaintext h2c are supported.
-func (c *Config) openGRPC(target string) (net.Conn, error) {
+func (c *Config) dialGRPC() (net.Conn, error) {
 	switch c.Security {
 	case "tls":
-		return c.openGRPCTLS(target)
+		return c.dialGRPCTLS()
 	case "reality":
-		return c.openGRPCReality(target)
+		return c.dialGRPCReality()
 	case "none":
-		return c.openGRPCH2C(target)
+		return c.dialGRPCH2C()
 	default:
 		return nil, fmt.Errorf("grpc: unsupported security %q", c.Security)
 	}
 }
 
-// openGRPCReality runs the gRPC framing over a REALITY TLS connection. Xray's
+// dialGRPCReality runs the gRPC framing over a REALITY TLS connection. Xray's
 // gRPC listener behind REALITY serves plain HTTP/2 (the REALITY layer already
 // provides encryption and authentication), so no second TLS handshake is
 // involved and the h2 stream starts right after the REALITY handshake.
-func (c *Config) openGRPCReality(target string) (net.Conn, error) {
+func (c *Config) dialGRPCReality() (net.Conn, error) {
 	d := net.Dialer{Timeout: 12 * time.Second}
 	raw, err := d.Dial("tcp", net.JoinHostPort(c.Server, strconv.Itoa(c.Port)))
 	if err != nil {
@@ -208,15 +208,10 @@ func (c *Config) openGRPCReality(target string) (net.Conn, error) {
 		tc.Close()
 		return nil, err
 	}
-	f := &grpcFramer{Conn: h}
-	if err := writeVlessHeader(f, c.UUID, target, c.Flow); err != nil {
-		f.Close()
-		return nil, fmt.Errorf("vless header: %w", err)
-	}
-	return newVlessConn(f), nil
+	return &grpcFramer{Conn: h}, nil
 }
 
-func (c *Config) openGRPCTLS(target string) (net.Conn, error) {
+func (c *Config) dialGRPCTLS() (net.Conn, error) {
 	sni := c.SNI
 	if sni == "" {
 		sni = c.Host
@@ -274,12 +269,7 @@ func (c *Config) openGRPCTLS(target string) (net.Conn, error) {
 		}
 		g.respCh <- grpcResponse{resp: resp}
 	}()
-
-	if err := writeVlessHeader(g, c.UUID, target, c.Flow); err != nil {
-		g.Close()
-		return nil, fmt.Errorf("vless header: %w", err)
-	}
-	return newVlessConn(g), nil
+	return g, nil
 }
 
 func (g *grpcConn) response() (*http.Response, error) {

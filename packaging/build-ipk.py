@@ -19,7 +19,7 @@ SRC = HERE.parent
 OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else SRC / "dist"
 
 NAME = "vless-lite"
-VER = "1.8.0-r1"
+VER = "1.9.0-r1"
 ARCH = "mipsel_24kc"
 MTIME = int(time.time())
 
@@ -101,7 +101,7 @@ def make_control_tar(installed_size: int) -> bytes:
         "Maintainer: Free World lite\n"
         f"Architecture: {ARCH}\n"
         f"Installed-Size: {installed_size}\n"
-        "Description: Free World lite - VLESS/Shadowsocks transparent proxy with LuCI\n"
+        "Description: Free World lite - VLESS/VMess/Shadowsocks transparent proxy with LuCI\n"
     ).encode()
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz", compresslevel=9) as tf:

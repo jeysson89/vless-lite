@@ -349,8 +349,8 @@ func (h *h2Conn) SetDeadline(t time.Time) error      { return h.conn.SetDeadline
 func (h *h2Conn) SetReadDeadline(t time.Time) error  { return h.conn.SetReadDeadline(t) }
 func (h *h2Conn) SetWriteDeadline(t time.Time) error { return h.conn.SetWriteDeadline(t) }
 
-// openGRPCH2C dials a plaintext HTTP/2 stream and wraps it in gRPC framing.
-func (c *Config) openGRPCH2C(target string) (net.Conn, error) {
+// dialGRPCH2C dials a plaintext HTTP/2 stream and wraps it in gRPC framing.
+func (c *Config) dialGRPCH2C() (net.Conn, error) {
 	authority := c.Authority
 	if authority == "" {
 		authority = c.Host
@@ -367,12 +367,7 @@ func (c *Config) openGRPCH2C(target string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &grpcFramer{Conn: h}
-	if err := writeVlessHeader(f, c.UUID, target, c.Flow); err != nil {
-		f.Close()
-		return nil, fmt.Errorf("vless header: %w", err)
-	}
-	return newVlessConn(f), nil
+	return &grpcFramer{Conn: h}, nil
 }
 
 // grpcFramer turns a byte stream into gRPC messages.

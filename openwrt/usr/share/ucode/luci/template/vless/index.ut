@@ -107,7 +107,7 @@
 		<div id="tun-list"></div>
 
 		<h3>Добавить туннель</h3>
-		<label>Ссылка vless:// или ss://</label>
+		<label>Ссылка vless://, vmess:// или ss://</label>
 		<textarea id="tun-link" placeholder="vless://uuid@host:port?security=reality..."></textarea>
 		<button onclick="addTunnel()">Добавить</button>
 	</div>

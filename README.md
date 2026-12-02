@@ -1,16 +1,16 @@
-# Free World lite — минимальный VLESS-клиент для OpenWrt (всё во flash, без флешки)
+# Free World lite — минимальный VLESS/VMess/Shadowsocks-клиент для OpenWrt (всё во flash, без флешки)
 
 Собственный клиент на Go для роутеров с малым хранилищем.
 Собран для **Cudy TR1200** (OpenWrt 25.12.6, ramips/mt76x8, MT7628AN, 16 МБ flash).
 
-Бинарник: **8.6 МиБ**; пакет `.apk`/`.ipk` — ~3.2 МБ, после установки во flash
+Бинарник: **8.7 МиБ**; пакет `.apk`/`.ipk` — ~3.2 МБ, после установки во flash
 остаётся ~4.6 МБ.
 
-## Возможности (v1.8)
+## Возможности (v1.9)
 
 ### Туннели и интерфейс
 
-- Несколько туннелей в UCI (`config tunnel`): Reality/Vision, TLS, WS, gRPC и Shadowsocks (AEAD-2017 и SIP022).
+- Несколько туннелей в UCI (`config tunnel`): VLESS (Reality/Vision, TLS, WS, gRPC, XHTTP), VMess и Shadowsocks (AEAD-2017 и SIP022).
 - Выбор активного туннеля вручную без перезапуска прокси; включение автовыбора самого быстрого
   (проверки пачками по 3 туннеля, чтобы не грузить CPU; настраиваемый интервал — по умолчанию 3 минуты).
 - Нативная страница LuCI с вкладками **Статус / Туннели / Маршрутизация / Мониторинг / Лог**; iframe не используется. Standalone-страницы нет: `:8080` отдаёт только API и `app.js`, корень редиректит в LuCI.
@@ -28,9 +28,10 @@
 | `grpc` + `security=tls` (`serviceName`, gun) | ✅ |
 | `grpc` + `security=none` (h2c, plaintext HTTP/2) | ✅ |
 | `grpc` + `security=reality` | ✅ |
+| `type=xhttp` (stream-one, full-duplex POST) | ✅ |
 | Shadowsocks `ss://` (AEAD-2017, SIP002) | ✅ |
 | Shadowsocks 2022 `2022-blake3-*` (SIP022) | ✅ |
-| `type=xhttp` | ❌ |
+| VMess `vmess://` (AEAD, `aes-128-gcm`/`chacha20-poly1305`) | ✅ |
 
 Shadowsocks: `aes-128-gcm`, `aes-192-gcm`, `aes-256-gcm`, `chacha20-ietf-poly1305`.
 ChaCha20-Poly1305 (RFC 8439) реализован вручную (в stdlib его нет) и проверен по
@@ -50,6 +51,24 @@ gRPC: HTTP/2-поток с gRPC-кадрами на `/<serviceName>/Tun`. Под
 «сырой» payload; двухбайтовый ответный заголовок VLESS снимается единым `vlessConn` для
 всех транспортов. При пустом `serviceName` путь равен `//Tun` — Xray строит его как
 `"/"+name+"/Tun"`; `authority` учитывается.
+
+XHTTP (`type=xhttp`) реализован в режиме stream-one: один полнодуплексный POST
+(`Content-Type: application/grpc`), тело запроса — сырой поток, ответ читается из
+`resp.Body`. Xray выбирает HTTP/2 для TLS и REALITY и HTTP/1.1 без TLS — клиент
+повторяет это (`net/http` для TLS, `dialH2C` поверх REALITY, HTTP/1.1 для
+`security=none`). Режимы packet-up/stream-down и отдельный stream-down GET не
+поддержаны; `mode=packet-up` в ссылке отклоняется.
+
+VMess (`vmess://`) — современный AEAD-хендшейк (AuthID + AES-128-GCM заголовок),
+`aid`/`alterId` из ссылки принимается, но игнорируется: legacy MD5/CmdKey-режим не
+реализован. Поддержаны `scy=auto` (→ `aes-128-gcm`), `aes-128-gcm` и
+`chacha20-poly1305`; `scy=none`/`zero` отклоняется, потому что Xray удалил
+`SecurityType_NONE` из своего enum и современный сервер отвечает
+`unknown security type`. Транспорты — `tcp`, `ws`, `grpc`, `xhttp`/`h2` и
+`security=none|tls|reality`. Ссылка — стандартный base64-JSON (`add`, `port`, `id`,
+`aid`, `scy`, `net`, `tls`, `host`, `path`, `sni`, `alpn`, `pbk`, `sid`, `ps`);
+если `scy` нет, а в старом поле `security` записан метод шифрования (`auto`,
+`aes-128-gcm`, `chacha20-poly1305`), оно понимается как `scy`, а не как режим TLS.
 
 Reality реализован **без uTLS**: собственный минимальный TLS 1.3-клиент (`tls13.go`),
 гибридный обмен `X25519MLKEM768` (0x11ec) + `X25519`, авторизация через `session_id`
@@ -113,8 +132,8 @@ go build -trimpath -ldflags "-s -w" -o vlessclient_mipsle .
 
 | Платформа | Файл | Установка |
 |---|---|---|
-| OpenWrt 24.10 (opkg) | [`vless-lite_1.8.0-r1_mipsel_24kc.ipk`](dist/vless-lite_1.8.0-r1_mipsel_24kc.ipk) | `opkg install vless-lite_*.ipk` |
-| OpenWrt 25 (apk) | [`vless-lite-1.8.0-r1.apk`](dist/vless-lite-1.8.0-r1.apk) | `apk add --allow-untrusted vless-lite-*.apk` |
+| OpenWrt 24.10 (opkg) | [`vless-lite_1.9.0-r1_mipsel_24kc.ipk`](dist/vless-lite_1.9.0-r1_mipsel_24kc.ipk) | `opkg install vless-lite_*.ipk` |
+| OpenWrt 25 (apk) | [`vless-lite-1.9.0-r1.apk`](dist/vless-lite-1.9.0-r1.apk) | `apk add --allow-untrusted vless-lite-*.apk` |
 
 Установка одной командой (сама определяет apk/opkg и качает пакет с одного из
 зеркал, если `github.com` недоступен):
@@ -123,7 +142,7 @@ go build -trimpath -ldflags "-s -w" -o vlessclient_mipsle .
 wget -O - https://raw.githubusercontent.com/jeysson89/vless-lite/main/install.sh | sh
 ```
 
-Параметры установщика: `--version 1.8.0-r1`, `--file /tmp/pkg.apk` (локальный
+Параметры установщика: `--version 1.9.0-r1`, `--file /tmp/pkg.apk` (локальный
 файл), `--uninstall` (удаляет пакет, конфиг `/etc/config/vless` сохраняется).
 
 Пакет содержит демон, `vless-fw`, init-скрипт, пункт меню, ucode-шаблон и
@@ -222,7 +241,7 @@ uci commit vless
 
 ### Туннели в UCI
 
-Источник истины для v1.8 — секции `config tunnel`. Ссылка `vless://` или `ss://` хранится
+Источник истины для v1.9 — секции `config tunnel`. Ссылка `vless://`, `vmess://` или `ss://` хранится
 целиком, имя и включение — отдельными опциями. `active` указывает выбранный туннель,
 `auto=1` включает автовыбор самого быстрого.
 
@@ -362,10 +381,15 @@ uci commit vless
 
 - Без GPU/крипто-ускорения на MT7628: ~10–20 Мбит/с с TLS, до ~30 Мбит/с без TLS.
 - Режим split маркирует по IPv4; IPv6 никогда не проксируется (списки только IPv4).
-- Не поддержан `type=xhttp`.
+- XHTTP: только stream-one (полнодуплексный POST); `packet-up`, `stream-down` и отдельный
+  stream-down GET не поддержаны. Для `security=none` используется HTTP/1.1, для TLS и
+  REALITY — HTTP/2, как в Xray.
+- VMess: только AEAD-хендшейк; `alterId`/legacy MD5-режим не реализован, `scy=none`
+  отклоняется (Xray удалил этот тип). `net=h2` реализован как HTTP/2-поток (h2c без TLS,
+  как у Xray).
 - Shadowsocks: AEAD-2017 и AEAD-2022 (кроме `chacha12`/`chacha8`); плагины, EIH и UDP не поддержаны.
-- Reality: поддерживается TCP/raw (включая `flow=xtls-rprx-vision`) и gRPC; `ws`/`xhttp`
-  с REALITY не поддержаны. Отпечаток браузера (`fp`) не подделывается — ClientHello свой,
+- Reality: поддерживается TCP/raw (включая `flow=xtls-rprx-vision`), gRPC и XHTTP; `ws`
+  с REALITY не поддержан. Отпечаток браузера (`fp`) не подделывается — ClientHello свой,
   но проходит проверки REALITY.
 
 ## Тесты
@@ -377,6 +401,10 @@ uci commit vless
   туннель получен `HTTP/1.1 200 OK` от `example.com`.
 - gRPC/reality проверен на живом узле (`serviceName=grpc`): с роутера через туннель
   `https://example.com` отвечает 200.
+- VMess AEAD проверен unit-тестом с мини-сервером (`aes-128-gcm` и
+  `chacha20-poly1305`), XHTTP — echo-тестами поверх HTTP/1.1 и HTTP/2 (TLS).
+- VMess и XHTTP проверены end-to-end против реального Xray 26.11.9: VMess
+  tcp/ws/xhttp, XHTTP (VLESS и VMess) без TLS, с TLS (HTTP/2) и с REALITY.
 - Для проб серверы всех туннелей исключены из nft-редиректа в цепочке `out`
   (`vless-fw`): проба идёт напрямую, а не через текущий активный туннель.
 - Reality + Vision проверен на живых узлах подписки: 8 из 10 Reality-узлов (включая IP-формы

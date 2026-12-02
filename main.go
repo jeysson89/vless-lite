@@ -21,19 +21,20 @@ import (
 	"time"
 )
 
-const version = "1.8.0"
+const version = "1.9.0"
 
 var verbose bool
 var dumpDir string
 var dumpSeq uint32
 
-// Config is a parsed proxy URI (vless:// or ss://).
+// Config is a parsed proxy URI (vless://, vmess:// or ss://).
 type Config struct {
-	Scheme   string // vless | ss
+	Scheme   string // vless | vmess | ss
+	Name     string // share-link remark (vmess "ps")
 	UUID     []byte
 	Server   string
 	Port     int
-	Type     string // tcp | ws | grpc
+	Type     string // tcp | ws | grpc | xhttp
 	Security string // none | tls | reality
 	SNI      string
 	Host     string
@@ -45,6 +46,9 @@ type Config struct {
 	ServiceName string
 	Authority   string
 
+	// XHTTP
+	XHTTPMode string // stream-one (default) | auto | stream-up (rejected) | packet-up (rejected)
+
 	// REALITY
 	PublicKey   string // pbk
 	ShortID     string // sid
@@ -54,6 +58,10 @@ type Config struct {
 	// Shadowsocks
 	SSMethod   string
 	SSPassword string
+
+	// VMess
+	VMessSecurity byte // 3=aes-128-gcm, 4=chacha20-poly1305, 5=none
+	AlterID       int
 }
 
 // app holds the whole daemon state.
@@ -130,11 +138,36 @@ func readLinkArg(s string) (string, error) {
 }
 
 func (c *Config) open(target string) (net.Conn, error) {
-	if c.Scheme == "ss" {
+	switch c.Scheme {
+	case "ss":
 		return ssOpen(c, target)
+	case "vmess":
+		return vmessOpen(c, target)
 	}
-	if c.Type == "grpc" {
-		return c.openGRPC(target)
+	stream, err := c.openStream()
+	if err != nil {
+		return nil, err
+	}
+	if err := writeVlessHeader(stream, c.UUID, target, c.Flow); err != nil {
+		stream.Close()
+		return nil, fmt.Errorf("vless header: %w", err)
+	}
+	if c.Flow == "xtls-rprx-vision" {
+		return newVisionConn(stream, c.UUID), nil
+	}
+	return newVlessConn(stream), nil
+}
+
+// openStream establishes the transport byte stream (tcp, ws, grpc or xhttp)
+// without writing any proxy-protocol header.
+func (c *Config) openStream() (net.Conn, error) {
+	switch c.Type {
+	case "grpc":
+		return c.dialGRPC()
+	case "xhttp":
+		return c.dialXHTTP()
+	case "h2":
+		return c.dialH2()
 	}
 	d := net.Dialer{Timeout: 12 * time.Second}
 	conn, err := d.Dial("tcp", net.JoinHostPort(c.Server, strconv.Itoa(c.Port)))
@@ -191,19 +224,15 @@ func (c *Config) open(target string) (net.Conn, error) {
 		}
 		wrapped = wc
 	}
-	if err := writeVlessHeader(wrapped, c.UUID, target, c.Flow); err != nil {
-		wrapped.Close()
-		return nil, fmt.Errorf("vless header: %w", err)
-	}
-	if c.Flow == "xtls-rprx-vision" {
-		return newVisionConn(wrapped, c.UUID), nil
-	}
-	return newVlessConn(wrapped), nil
+	return wrapped, nil
 }
 
 func (c *Config) String() string {
 	if c.Scheme == "ss" {
 		return fmt.Sprintf("ss://%s@%s:%d", c.SSMethod, c.Server, c.Port)
+	}
+	if c.Scheme == "vmess" {
+		return fmt.Sprintf("vmess://%s:%d/%s/%s", c.Server, c.Port, c.Type, c.Security)
 	}
 	return fmt.Sprintf("%s:%d/%s/%s flow=%q sni=%q", c.Server, c.Port, c.Type, c.Security, c.Flow, c.SNI)
 }
@@ -239,12 +268,15 @@ func parseLink(link string) (*Config, error) {
 	if len(s) >= 5 && strings.EqualFold(s[:5], "ss://") {
 		return parseSSLink(s)
 	}
+	if len(s) >= 8 && strings.EqualFold(s[:8], "vmess://") {
+		return parseVmessLink(s)
+	}
 	u, err := url.Parse(s)
 	if err != nil {
 		return nil, err
 	}
 	if u.Scheme != "vless" {
-		return nil, fmt.Errorf("unsupported scheme %q (vless:// or ss://)", u.Scheme)
+		return nil, fmt.Errorf("unsupported scheme %q (vless://, vmess:// or ss://)", u.Scheme)
 	}
 	c := &Config{Scheme: "vless"}
 	c.UUID, err = parseUUID(u.User.Username())
@@ -279,6 +311,7 @@ func parseLink(link string) (*Config, error) {
 		c.ServiceName = q.Get("servicename")
 	}
 	c.Authority = q.Get("authority")
+	c.XHTTPMode = q.Get("mode")
 	if a := q.Get("alpn"); a != "" {
 		c.Alpn = strings.Split(a, ",")
 	}
@@ -288,13 +321,13 @@ func parseLink(link string) (*Config, error) {
 		return nil, fmt.Errorf("unsupported security %q", c.Security)
 	}
 	switch c.Type {
-	case "tcp", "ws", "grpc":
+	case "tcp", "ws", "grpc", "xhttp":
 	default:
-		return nil, fmt.Errorf("unsupported transport %q (tcp/raw, ws and grpc)", c.Type)
+		return nil, fmt.Errorf("unsupported transport %q (tcp/raw, ws, grpc and xhttp)", c.Type)
 	}
 	if c.Security == "reality" {
-		if c.Type != "tcp" && c.Type != "grpc" {
-			return nil, errors.New("security=reality supports only tcp/raw and grpc")
+		if c.Type != "tcp" && c.Type != "grpc" && c.Type != "xhttp" {
+			return nil, errors.New("security=reality supports only tcp/raw, grpc and xhttp")
 		}
 		if c.PublicKey == "" {
 			return nil, errors.New("security=reality requires pbk")
@@ -394,7 +427,7 @@ func handle(a *app, in net.Conn, target string) {
 
 func main() {
 	var (
-		link      = flag.String("link", "", "vless:// URI (or @file with the URI); optional if -uci is set")
+		link      = flag.String("link", "", "vless://, vmess:// or ss:// URI (or @file with the URI); optional if -uci is set")
 		uciConf   = flag.String("uci", "", "uci config name, e.g. vless, used as source of tunnels (instead of -link)")
 		probeAddr = flag.String("probe", "example.com:80", "host:port to probe tunnels against")
 		probeInt  = flag.Int("probe-interval", 180, "seconds between automatic tunnel probes (30..86400)")

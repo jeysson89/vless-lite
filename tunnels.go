@@ -345,6 +345,9 @@ func linkLabel(link string, c *Config) string {
 	}
 	label = strings.Join(strings.Fields(label), " ")
 	if label == "" {
+		label = strings.TrimSpace(c.Name)
+	}
+	if label == "" {
 		return c.Server
 	}
 	if utf8.RuneCountInString(label) > 48 {
@@ -471,6 +474,9 @@ func (a *app) probeAll() []Tunnel {
 			wg.Add(1)
 			go func(t *Tunnel) {
 				defer wg.Done()
+				// Keep probes direct even for schemes vless-fw cannot parse
+				// from the link (vmess:// is base64 JSON).
+				fwExemptHost(t.cfg.Server)
 				ok, lat, err := probeTunnel(t.cfg, a.probeHost)
 				a.tunMu.Lock()
 				t.OK = ok

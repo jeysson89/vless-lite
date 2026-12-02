@@ -24,8 +24,34 @@ lock() {
 	trap 'rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
 }
 
+# vmess:// carries a base64 JSON object instead of a URI, so its server address
+# has to be decoded; the other schemes are plain URIs. BusyBox on OpenWrt has no
+# base64 applet, but ucode (a luci-base dependency) provides b64dec().
+link_host_of() {
+	case "$1" in
+	vmess://*)
+		b64=${1#vmess://}
+		b64=${b64%%#*}
+		# b64dec() only takes standard, padded base64.
+		b64=$(printf '%s' "$b64" | tr -- '-_' '+/')
+		case $((${#b64} % 4)) in
+		1) b64="$b64===" ;;
+		2) b64="$b64==" ;;
+		3) b64="$b64=" ;;
+		esac
+		json=$(ucode -e 'print(b64dec(ARGV[0]))' "$b64" 2>/dev/null)
+		printf '%s' "$json" |
+			sed -n 's/.*"add"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'
+		;;
+	*)
+		printf '%s' "$1" |
+			sed -e 's|^[a-z0-9+.-]*://||' -e 's|^[^@]*@||' -e 's|[:?/#].*$||'
+		;;
+	esac
+}
+
 link=$(cat /etc/vless.link 2>/dev/null)
-link_host=$(printf '%s' "$link" | sed -e 's|^vless://||' -e 's|^[^@]*@||' -e 's|[:?/#].*$||')
+link_host=$(link_host_of "$link")
 lan_net=$(uci -q get network.lan.ipaddr)
 
 # collect every configured tunnel server; router-local connections to them must
@@ -34,7 +60,7 @@ lan_net=$(uci -q get network.lan.ipaddr)
 all_hosts() {
 	printf '%s\n' "$link_host"
 	uci -q show vless 2>/dev/null | awk -F'[.=]' '/\.link=/ {print $2}' | while read -r sec; do
-		uci -q get "vless.$sec.link" 2>/dev/null | sed -e 's|^[a-z0-9+.-]*://||' -e 's|^[^@]*@||' -e 's|[:?/#].*$||'
+		link_host_of "$(uci -q get "vless.$sec.link" 2>/dev/null)"
 	done
 }
 
