@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const version = "1.10.0"
+const version = "1.11.0"
 
 var verbose bool
 var dumpDir string
@@ -99,9 +99,12 @@ type app struct {
 	autoLoopMu    sync.Mutex
 	autoRunning   bool
 
-	subsMu  sync.RWMutex
-	subs    []*Subscription
-	subOpMu sync.Mutex
+	subsMu    sync.RWMutex
+	subs      []*Subscription
+	subOpMu   sync.Mutex
+	subWake   chan struct{}
+	subLast   map[string]int64
+	subLastMu sync.Mutex
 
 	updMu sync.Mutex
 	upd   updateState
@@ -636,6 +639,8 @@ func main() {
 		probeHost:     *probeAddr,
 		probeInterval: probeDuration(*probeInt),
 		probeWake:     make(chan struct{}, 1),
+		subWake:       make(chan struct{}, 1),
+		subLast:       map[string]int64{},
 		mon:           newMonitor(*monGraph != "0", *monFlows != "0"),
 	}
 
@@ -647,6 +652,8 @@ func main() {
 	if err := a.loadSubscriptionsUCI(); err != nil {
 		log.Printf("subscriptions: %v", err)
 	}
+	a.migrateSubscriptionIDs()
+	go a.subLoop()
 	log.Printf("vless-lite %s -> %d tunnels, mode=%s", version, len(a.tunnels), *mode)
 
 	if *socks != "" {

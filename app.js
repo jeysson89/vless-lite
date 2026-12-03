@@ -121,8 +121,55 @@
 	}
 
 	// ---- tunnels ----------------------------------------------------------
+	var tunSelected = {};
+	var tunSort = "lat-asc";
+
+	function tunLatency(t) {
+		return (t.ok && t.latency_ms > 0) ? t.latency_ms : null;
+	}
+
+	function sortTunnels(items) {
+		var rows = items.slice();
+		if (tunSort !== "lat-asc" && tunSort !== "lat-desc") return rows;
+		rows.sort(function (a, b) {
+			var av = tunLatency(a), bv = tunLatency(b);
+			if (av === null && bv === null) return (a.name || a.id).localeCompare(b.name || b.id);
+			if (av === null) return 1;
+			if (bv === null) return -1;
+			return tunSort === "lat-asc" ? av - bv : bv - av;
+		});
+		return rows;
+	}
+
+	function updateTunSelection() {
+		var n = 0;
+		tunItems.forEach(function (t) { if (tunSelected[t.id]) n++; });
+		msg("tun-selected", n ? "выбрано: " + n : "");
+		var all = $("tun-all");
+		if (all) {
+			all.checked = n > 0 && n === tunItems.length;
+			all.indeterminate = n > 0 && n < tunItems.length;
+		}
+		var btn = $("tun-del-selected");
+		if (btn) btn.disabled = n === 0;
+	}
+
 	function tunRow(t) {
 		var tr = el("tr");
+
+		var tdCheck = el("td");
+		var cb = document.createElement("input");
+		cb.type = "checkbox";
+		cb.className = "tun-check";
+		cb.checked = !!tunSelected[t.id];
+		cb.title = "Выбрать для удаления";
+		cb.addEventListener("change", function () {
+			if (cb.checked) tunSelected[t.id] = true;
+			else delete tunSelected[t.id];
+			updateTunSelection();
+		});
+		tdCheck.appendChild(cb);
+		tr.appendChild(tdCheck);
 
 		var tdSel = el("td");
 		var radio = document.createElement("input");
@@ -145,10 +192,11 @@
 
 		tr.appendChild(el("td", "sub", (t.scheme === "ss" ? "ss://" : "") + (t.server || "—")));
 
+		tr.appendChild(el("td", "sub", t.ok && t.latency_ms > 0 ? t.latency_ms + " мс" : "—"));
+
 		var tdState = el("td");
 		if (t.ok) {
 			tdState.appendChild(el("span", "tag ok", "ok"));
-			tdState.appendChild(document.createTextNode(" " + t.latency_ms + " мс"));
 		} else if (t.error) {
 			var b = el("span", "tag bad", "ошибка");
 			b.title = t.error;
@@ -158,7 +206,7 @@
 		}
 		tr.appendChild(tdState);
 
-		var tdAct = el("td");
+		var tdAct = el("td", "act");
 		var bSel = el("button", "sec", "Выбрать");
 		bSel.style.margin = "0 4px 0 0";
 		bSel.addEventListener("click", function () { selectTunnel(t.id); });
@@ -181,27 +229,56 @@
 
 	function renderTunnels(items) {
 		tunItems = items || [];
+		var present = {};
+		tunItems.forEach(function (t) { present[t.id] = true; });
+		Object.keys(tunSelected).forEach(function (id) {
+			if (!present[id]) delete tunSelected[id];
+		});
+
 		var box = $("tun-list");
 		if (!box) return;
 		box.textContent = "";
-		if (!items || !items.length) {
+		if (!tunItems.length) {
 			box.appendChild(el("div", "sub", "Туннелей нет. Добавьте ссылку ниже."));
+			updateTunSelection();
 			return;
 		}
 		var table = el("table");
 		var head = el("tr");
-		["", "Название", "Тип", "Сервер", "Состояние", "Действия"].forEach(function (h) {
+
+		var thAll = el("th");
+		var all = document.createElement("input");
+		all.type = "checkbox";
+		all.id = "tun-all";
+		all.title = "Выбрать все";
+		all.addEventListener("change", function () {
+			tunItems.forEach(function (t) {
+				if (all.checked) tunSelected[t.id] = true;
+				else delete tunSelected[t.id];
+			});
+			renderTunnels(tunItems);
+		});
+		thAll.appendChild(all);
+		head.appendChild(thAll);
+
+		["", "Название", "Тип", "Сервер", "Задержка", "Состояние", "Действия"].forEach(function (h) {
 			head.appendChild(el("th", "", h));
 		});
 		table.appendChild(head);
-		items.forEach(function (t) { table.appendChild(tunRow(t)); });
+		sortTunnels(tunItems).forEach(function (t) { table.appendChild(tunRow(t)); });
 		box.appendChild(table);
+		updateTunSelection();
 	}
 
 	function loadTunnels() {
 		return api("/tunnels").then(renderTunnels).catch(function (e) {
 			msg("tunnels-msg", "ошибка: " + e.message);
 		});
+	}
+
+	function setTunnelSort(v) {
+		tunSort = v;
+		renderTunnels(tunItems);
 	}
 
 	function selectTunnel(id) {
@@ -215,20 +292,30 @@
 	function deleteTunnel(id, name) {
 		if (!confirm("Удалить туннель «" + (name || id) + "»?")) return;
 		post("/tunnels/delete", { id: id }).then(function (r) {
+			delete tunSelected[id];
 			msg("tunnels-msg", r.ok ? "удалён" : "ошибка: " + r.error);
+			return loadTunnels();
+		}).catch(function (e) { msg("tunnels-msg", "ошибка: " + e.message); });
+	}
+
+	function deleteSelectedTunnels() {
+		var ids = tunItems.map(function (t) { return t.id; }).filter(function (id) { return tunSelected[id]; });
+		if (!ids.length) { msg("tunnels-msg", "ничего не выбрано"); return; }
+		if (!confirm("Удалить выбранные туннели (" + ids.length + ")?")) return;
+		msg("tunnels-msg", "удаляю…");
+		post("/tunnels/delete-bulk", { ids: ids.join(",") }).then(function (r) {
+			if (r.ok) {
+				ids.forEach(function (id) { delete tunSelected[id]; });
+				msg("tunnels-msg", "удалено: " + (r.count || ids.length));
+			} else {
+				msg("tunnels-msg", "ошибка: " + r.error);
+			}
 			return loadTunnels();
 		}).catch(function (e) { msg("tunnels-msg", "ошибка: " + e.message); });
 	}
 
 	function toggleTunnel(t) {
 		var enable = !t.enabled;
-		var text = enable
-			? "Снова участвовать в авто-выборе туннеля «" + (t.name || t.id) + "»?"
-			: "Исключить туннель «" + (t.name || t.id) + "» из авто-выбора?";
-		if (!enable && t.active) {
-			text = "Это активный туннель. Исключить его и переключиться на другой?";
-		}
-		if (!confirm(text)) return;
 		msg("tunnels-msg", enable ? "включаю…" : "исключаю…");
 		post("/tunnels/toggle", { id: t.id, enabled: enable ? "1" : "0" }).then(function (r) {
 			msg("tunnels-msg", r.ok
@@ -259,7 +346,7 @@
 		}
 		var table = el("table");
 		var head = el("tr");
-		["Название", "Источник", "Туннелей", "Обновлено", ""].forEach(function (h) {
+		["Название", "Источник", "Туннелей", "Обновление", "Обновлено", ""].forEach(function (h) {
 			head.appendChild(el("th", "", h));
 		});
 		table.appendChild(head);
@@ -275,6 +362,29 @@
 			tr.appendChild(tdSrc);
 
 			tr.appendChild(el("td", "sub", String(s.count || 0)));
+
+			var tdInt = el("td");
+			var sel = document.createElement("select");
+			sel.style.maxWidth = "120px";
+			sel.title = "Периодичность автообновления подписки";
+			var cur = parseInt(s.interval, 10);
+			if (isNaN(cur) || cur < 0 || cur > 48) cur = 0;
+			var opts = [0, 1, 3, 6, 12, 24, 48];
+			if (opts.indexOf(cur) < 0) opts.push(cur);
+			opts.sort(function (a, b) { return a - b; });
+			opts.forEach(function (h) {
+				var o = document.createElement("option");
+				o.value = String(h);
+				o.textContent = h > 0 ? (h + " ч") : "выкл";
+				sel.appendChild(o);
+			});
+			sel.value = String(cur);
+			sel.addEventListener("change", function () {
+				setSubscriptionInterval(s.id, parseInt(sel.value, 10) || 0);
+			});
+			tdInt.appendChild(sel);
+			tr.appendChild(tdInt);
+
 			tr.appendChild(el("td", "sub", subTime(s.updated)));
 
 			var tdAct = el("td");
@@ -320,6 +430,18 @@
 			if (!r.ok) { msg("sub-msg", "ошибка: " + r.error); return; }
 			msg("sub-msg", "обновлено: туннелей " + (r.count || 0));
 			return Promise.all([loadSubscriptions(), loadTunnels()]);
+		}).catch(function (e) { msg("sub-msg", "ошибка: " + e.message); });
+	}
+
+	function setSubscriptionInterval(id, hours) {
+		msg("sub-msg", "сохраняю интервал…");
+		post("/subscriptions/interval", { id: id, interval: String(hours) }).then(function (r) {
+			if (!r.ok) {
+				msg("sub-msg", "ошибка: " + r.error);
+			} else {
+				msg("sub-msg", hours > 0 ? ("автообновление: каждые " + hours + " ч") : "автообновление выключено");
+			}
+			return loadSubscriptions();
 		}).catch(function (e) { msg("sub-msg", "ошибка: " + e.message); });
 	}
 
@@ -1023,8 +1145,11 @@
 	window.addTunnel = addTunnel;
 	window.addSubscription = addSubscription;
 	window.refreshSubscription = refreshSubscription;
+	window.setSubscriptionInterval = setSubscriptionInterval;
 	window.deleteSubscription = deleteSubscription;
 	window.deleteTunnel = deleteTunnel;
+	window.deleteSelectedTunnels = deleteSelectedTunnels;
+	window.setTunnelSort = setTunnelSort;
 	window.selectTunnel = selectTunnel;
 	window.probeTunnels = probeTunnels;
 	window.setAuto = setAuto;

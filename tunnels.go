@@ -480,23 +480,46 @@ func (a *app) hasTunnel(id string) bool {
 	return false
 }
 
-func (a *app) deleteTunnel(id string) error {
-	// Only real tunnel sections may be deleted: an arbitrary id could target
-	// the main config section (e.g. "main") and destroy the whole setup.
-	if !a.hasTunnel(id) {
-		return errors.New("unknown tunnel")
+func (a *app) deleteTunnels(ids []string) (int, error) {
+	seen := map[string]bool{}
+	clean := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		// Only real tunnel sections may be deleted: an arbitrary id could
+		// target the main config section and destroy the whole setup.
+		if !a.hasTunnel(id) {
+			return 0, fmt.Errorf("unknown tunnel: %s", id)
+		}
+		seen[id] = true
+		clean = append(clean, id)
 	}
+	if len(clean) == 0 {
+		return 0, errors.New("no tunnels selected")
+	}
+
 	a.tunMu.RLock()
-	wasActive := a.activeID == id
+	wasActive := false
+	for _, id := range clean {
+		if a.activeID == id {
+			wasActive = true
+			break
+		}
+	}
 	a.tunMu.RUnlock()
-	if _, err := uciCmd("delete", a.uciSection(id)); err != nil {
-		return err
+
+	for _, id := range clean {
+		if _, err := uciCmd("delete", a.uciSection(id)); err != nil {
+			return 0, err
+		}
 	}
 	if _, err := uciCmd("commit", a.uciConf); err != nil {
-		return err
+		return 0, err
 	}
 	if err := a.loadTunnelsUCI(); err != nil {
-		return err
+		return 0, err
 	}
 	if wasActive {
 		a.tunMu.RLock()
@@ -504,14 +527,19 @@ func (a *app) deleteTunnel(id string) error {
 		a.tunMu.RUnlock()
 		if id != "" {
 			if _, err := uciCmd("set", a.uciConf+".main.active="+id); err != nil {
-				return err
+				return 0, err
 			}
 			if _, err := uciCmd("commit", a.uciConf); err != nil {
-				return err
+				return 0, err
 			}
 		}
 	}
-	return nil
+	return len(clean), nil
+}
+
+func (a *app) deleteTunnel(id string) error {
+	_, err := a.deleteTunnels([]string{id})
+	return err
 }
 
 func (a *app) toggleTunnel(id string, enabled bool) error {

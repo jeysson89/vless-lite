@@ -37,6 +37,9 @@
 
 <style>
 #vless-app{max-width:none;width:100%}
+/* LuCI caps the content at 1180px; this page has wide tables, so use the
+   whole window. The override only applies while this template is loaded. */
+#maincontent{max-width:none!important;width:100%}
 #vless-app .sub{color:var(--text-color-medium);font-size:12px}
 #vless-app .card{background:var(--background-color-high);border:1px solid var(--border-color-low);border-radius:4px;padding:14px 16px;margin-bottom:18px}
 #vless-app h2{font-size:18px;line-height:28px;margin:0 0 10px;color:var(--text-color-high)}
@@ -57,7 +60,8 @@
 #vless-app .off{color:var(--error-color-high)}
 #vless-app table{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px}
 #vless-app #tun-list{overflow-x:auto}
-#vless-app #tun-list table{min-width:760px}
+#vless-app #tun-list table{min-width:900px}
+#vless-app td.act{white-space:nowrap}
 #vless-app th{text-align:left;padding:7px 6px;border-bottom:1px solid var(--border-color-medium);font-weight:700;color:var(--text-color-high)}
 #vless-app td{text-align:left;padding:6px;border-bottom:1px solid var(--border-color-low);vertical-align:middle;color:var(--text-color-high)}
 #vless-app .ol{white-space:pre-wrap;font:12px var(--font-mono);color:var(--text-color-medium);max-height:320px;overflow:auto;background:var(--background-color-low);border:1px solid var(--border-color-low);border-radius:3px;padding:8px}
@@ -103,6 +107,16 @@
 			<button class="sec" onclick="probeTunnels()">Проверить все</button>
 			<button class="sec" id="auto-btn" onclick="toggleAuto()">АВТО: ВЫКЛ</button>
 		</div>
+		<div>
+			<span class="sub">Сортировка:</span>
+			<select id="tun-sort" title="Сортировка туннелей" onchange="setTunnelSort(this.value)" style="max-width:170px">
+				<option value="lat-asc" selected>Задержка ↑</option>
+				<option value="lat-desc">Задержка ↓</option>
+				<option value="default">По порядку</option>
+			</select>
+			<button class="sec" id="tun-del-selected" onclick="deleteSelectedTunnels()" disabled>Удалить выбранные</button>
+			<span id="tun-selected" class="sub"></span>
+		</div>
 		<label>Интервал автопроверки (секунды)</label>
 		<div>
 			<input type="number" id="f_probe_interval" min="30" max="86400" step="10" value="180" style="max-width:150px">
@@ -122,7 +136,8 @@
 	<div class="card">
 		<h2>Подписки</h2>
 		<div class="sub">Ссылка на список vless://, vmess:// или ss:// (в том числе base64). При обновлении
-			импортированные туннели заменяются, добавленные вручную не трогаются.</div>
+			импортированные туннели заменяются, добавленные вручную не трогаются. Интервал
+			автообновления задаётся у каждой подписки: от «выкл» до 48 часов.</div>
 		<div id="sub-list"></div>
 		<div id="sub-msg" class="sub"></div>
 

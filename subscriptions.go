@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,16 +22,21 @@ import (
 // carry source=<subscription id> and are replaced on refresh; tunnels added by
 // hand have no source and are never touched.
 type Subscription struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	URL     string `json:"url"`
-	Enabled bool   `json:"enabled"`
-	Updated int64  `json:"updated"`
-	Count   int    `json:"count"`
-	Error   string `json:"error,omitempty"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	URL      string `json:"url"`
+	Enabled  bool   `json:"enabled"`
+	Interval int    `json:"interval"` // hours between automatic refreshes; 0 = off
+	Updated  int64  `json:"updated"`
+	Count    int    `json:"count"`
+	Error    string `json:"error,omitempty"`
 }
 
-const maxSubscriptionLinks = 200
+const (
+	maxSubscriptionLinks = 200
+	defaultSubInterval   = 12 // hours
+	maxSubInterval       = 48 // hours
+)
 
 type subLink struct {
 	Name string
@@ -65,12 +72,19 @@ func parseUCISubscriptions(data []byte) ([]*Subscription, error) {
 		opts := doc.Values[s.name]
 		enabled := strval(opts["enabled"]) != "0"
 		updated, _ := strconv.ParseInt(strval(opts["updated"]), 10, 64)
+		interval := defaultSubInterval
+		if v := strval(opts["interval"]); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 && n <= maxSubInterval {
+				interval = n
+			}
+		}
 		out = append(out, &Subscription{
-			ID:      s.name,
-			Name:    strval(opts["name"]),
-			URL:     strval(opts["url"]),
-			Enabled: enabled,
-			Updated: updated,
+			ID:       s.name,
+			Name:     strval(opts["name"]),
+			URL:      strval(opts["url"]),
+			Enabled:  enabled,
+			Interval: interval,
+			Updated:  updated,
 		})
 	}
 	return out, nil
@@ -93,6 +107,68 @@ func (a *app) loadSubscriptionsUCI() error {
 	a.subs = subs
 	a.subsMu.Unlock()
 	return nil
+}
+
+// migrateSubscriptionIDs renames anonymous UCI subscription sections to a
+// stable name derived from the URL and repoints the tunnels imported by them.
+// Old cfgXXXXXX names are not stable across config rewrites, which used to
+// orphan imported tunnels after the section name changed.
+func (a *app) migrateSubscriptionIDs() {
+	a.subsMu.RLock()
+	subs := make([]Subscription, 0, len(a.subs))
+	for _, s := range a.subs {
+		subs = append(subs, *s)
+	}
+	a.subsMu.RUnlock()
+
+	changed := false
+	for _, s := range subs {
+		if !anonymousSection(s.ID) {
+			continue
+		}
+		nid := subscriptionID(s.URL)
+		if nid == s.ID || a.findSubscription(nid) != nil {
+			continue
+		}
+		if _, err := uciCmd("rename", a.uciSection(s.ID)+"="+nid); err != nil {
+			log.Printf("subscription %s: rename: %v", s.Name, err)
+			continue
+		}
+		a.tunMu.RLock()
+		var ids []string
+		for _, t := range a.tunnels {
+			if t.Source == s.ID {
+				ids = append(ids, t.ID)
+			}
+		}
+		a.tunMu.RUnlock()
+		for _, id := range ids {
+			if _, err := uciCmd("set", a.uciSection(id)+".source="+nid); err != nil {
+				log.Printf("subscription %s: update source %s: %v", s.Name, id, err)
+			}
+		}
+		a.subLastMu.Lock()
+		if v, ok := a.subLast[s.ID]; ok {
+			a.subLast[nid] = v
+			delete(a.subLast, s.ID)
+		}
+		a.subLastMu.Unlock()
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	if _, err := uciCmd("commit", a.uciConf); err != nil {
+		log.Printf("subscription migration: commit: %v", err)
+		return
+	}
+	if err := a.loadTunnelsUCI(); err != nil {
+		log.Printf("subscription migration: tunnels: %v", err)
+	}
+	if err := a.loadSubscriptionsUCI(); err != nil {
+		log.Printf("subscription migration: subscriptions: %v", err)
+	}
+	log.Printf("subscriptions: section names migrated")
 }
 
 func (a *app) subscriptionItems() []Subscription {
@@ -143,6 +219,29 @@ func validSubscriptionURL(raw string) (*url.URL, error) {
 		return nil, errors.New("subscription URL has no host")
 	}
 	return u, nil
+}
+
+// subscriptionID derives a stable UCI section name from the URL. Anonymous
+// UCI section names (cfgXXXXXX) can change when the config is rewritten, so
+// tunnels imported from a subscription must not store them as their source.
+func subscriptionID(rawURL string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(rawURL)))
+	return "sub" + hex.EncodeToString(sum[:8])
+}
+
+// anonymousSection reports whether id is an OpenWrt auto-generated section
+// name such as cfg0a1b2c. Only those are safe to migrate automatically;
+// sections named by hand are left alone.
+func anonymousSection(id string) bool {
+	if !strings.HasPrefix(id, "cfg") || len(id) <= 3 {
+		return false
+	}
+	for _, r := range id[3:] {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // parseSubscriptionBody accepts the two common formats: a plain list of
@@ -237,9 +336,12 @@ func (a *app) addSubscription(name, rawURL string) (string, error) {
 	if name == "" {
 		name = u.Hostname()
 	}
-	id, err := uciCmd("add", a.uciConf, "subscription")
-	if err != nil || id == "" {
-		return "", fmt.Errorf("uci add: %v %s", err, id)
+	id := subscriptionID(rawURL)
+	if a.findSubscription(id) != nil {
+		return "", errors.New("subscription already exists")
+	}
+	if _, err := uciCmd("set", a.uciSection(id)+"=subscription"); err != nil {
+		return "", err
 	}
 	set := func(k, v string) error {
 		_, e := uciCmd("set", a.uciSection(id)+"."+k+"="+v)
@@ -249,6 +351,7 @@ func (a *app) addSubscription(name, rawURL string) (string, error) {
 		{"name", name},
 		{"url", rawURL},
 		{"enabled", "1"},
+		{"interval", strconv.Itoa(defaultSubInterval)},
 		{"updated", "0"},
 	} {
 		if err := set(kv[0], kv[1]); err != nil {
@@ -266,6 +369,10 @@ func (a *app) addSubscription(name, rawURL string) (string, error) {
 }
 
 func (a *app) deleteSubscription(id string) error {
+	// Serialise with refresh so a slow fetch cannot recreate the tunnels
+	// after they were deleted.
+	a.subOpMu.Lock()
+	defer a.subOpMu.Unlock()
 	if a.findSubscription(id) == nil {
 		return errors.New("unknown subscription")
 	}
@@ -291,7 +398,13 @@ func (a *app) deleteSubscription(id string) error {
 	if err := a.loadTunnelsUCI(); err != nil {
 		return err
 	}
-	return a.loadSubscriptionsUCI()
+	if err := a.loadSubscriptionsUCI(); err != nil {
+		return err
+	}
+	a.subLastMu.Lock()
+	delete(a.subLast, id)
+	a.subLastMu.Unlock()
+	return nil
 }
 
 // syncSubscription replaces the tunnels previously imported from sub with the
@@ -302,14 +415,32 @@ func (a *app) syncSubscription(sub *Subscription, links []subLink) (int, error) 
 	}
 	a.subOpMu.Lock()
 	defer a.subOpMu.Unlock()
+	// The subscription may have been deleted while the list was being
+	// fetched; do not resurrect its tunnels in that case.
+	if a.findSubscription(sub.ID) == nil {
+		return 0, errors.New("unknown subscription")
+	}
+
+	a.subsMu.RLock()
+	known := map[string]bool{}
+	for _, s := range a.subs {
+		known[s.ID] = true
+	}
+	a.subsMu.RUnlock()
 
 	a.tunMu.RLock()
 	old := map[string]*Tunnel{}
+	orphan := map[string]*Tunnel{}
 	manual := map[string]bool{}
 	for _, t := range a.tunnels {
-		if t.Source == sub.ID {
+		switch {
+		case t.Source == sub.ID:
 			old[t.Link] = t
-		} else {
+		case t.Source != "" && !known[t.Source]:
+			// A tunnel imported by an older section name that no longer
+			// exists. Adopt it by link instead of importing a duplicate.
+			orphan[t.Link] = t
+		default:
 			manual[t.Link] = true
 		}
 	}
@@ -326,6 +457,17 @@ func (a *app) syncSubscription(sub *Subscription, links []subLink) (int, error) 
 		}
 		keep[sl.Link] = true
 		if t := old[sl.Link]; t != nil {
+			if sl.Name != "" && sl.Name != t.Name {
+				if _, err := uciCmd("set", a.uciSection(t.ID)+".name="+sl.Name); err != nil {
+					return 0, err
+				}
+			}
+			continue
+		}
+		if t := orphan[sl.Link]; t != nil {
+			if _, err := uciCmd("set", a.uciSection(t.ID)+".source="+sub.ID); err != nil {
+				return 0, err
+			}
 			if sl.Name != "" && sl.Name != t.Name {
 				if _, err := uciCmd("set", a.uciSection(t.ID)+".name="+sl.Name); err != nil {
 					return 0, err
@@ -368,6 +510,7 @@ func (a *app) refreshSubscription(id string) (int, error) {
 	if !sub.Enabled {
 		return 0, nil
 	}
+	a.markSubChecked(id, time.Now().Unix())
 	links, err := a.fetchSubscription(sub.URL)
 	if err != nil {
 		log.Printf("subscription %s: %v", sub.Name, err)
@@ -398,6 +541,155 @@ func (a *app) refreshAllSubscriptions() {
 			// stop the daemon or delete the tunnels it imported earlier.
 		}
 	}
+	a.cleanupOrphanTunnels()
+}
+
+// cleanupOrphanTunnels removes tunnels whose recorded source is not an
+// existing subscription. They can only be leftovers from subscription
+// sections whose anonymous UCI name changed in an older version.
+func (a *app) cleanupOrphanTunnels() {
+	a.subsMu.RLock()
+	known := map[string]bool{}
+	for _, s := range a.subs {
+		known[s.ID] = true
+	}
+	nsubs := len(a.subs)
+	a.subsMu.RUnlock()
+	if nsubs == 0 {
+		return
+	}
+
+	a.tunMu.RLock()
+	var ids []string
+	for _, t := range a.tunnels {
+		// Only anonymous legacy sources are cleaned up automatically. A
+		// stable source whose subscription was removed by hand may still be
+		// wanted, so it is left for the user to delete.
+		if anonymousSection(t.Source) && !known[t.Source] {
+			ids = append(ids, t.ID)
+		}
+	}
+	a.tunMu.RUnlock()
+	if len(ids) == 0 {
+		return
+	}
+
+	a.subOpMu.Lock()
+	defer a.subOpMu.Unlock()
+	for _, id := range ids {
+		if _, err := uciCmd("delete", a.uciSection(id)); err != nil {
+			log.Printf("subscription cleanup: delete %s: %v", id, err)
+			return
+		}
+	}
+	if _, err := uciCmd("commit", a.uciConf); err != nil {
+		log.Printf("subscription cleanup: commit: %v", err)
+		return
+	}
+	if err := a.loadTunnelsUCI(); err != nil {
+		log.Printf("subscription cleanup: reload: %v", err)
+		return
+	}
+	log.Printf("subscriptions: removed %d orphan tunnel(s)", len(ids))
+}
+
+// subDue reports whether a subscription last refreshed at last should be
+// refreshed again. last <= 0 means it has never been refreshed.
+func subDue(last, now int64, intervalHours int) bool {
+	if intervalHours <= 0 {
+		return false
+	}
+	if last <= 0 {
+		return true
+	}
+	return now-last >= int64(intervalHours)*3600
+}
+
+func (a *app) markSubChecked(id string, ts int64) {
+	a.subLastMu.Lock()
+	if a.subLast == nil {
+		a.subLast = map[string]int64{}
+	}
+	a.subLast[id] = ts
+	a.subLastMu.Unlock()
+}
+
+func (a *app) subLastChecked(id string, fallback int64) int64 {
+	a.subLastMu.Lock()
+	defer a.subLastMu.Unlock()
+	if v := a.subLast[id]; v > 0 {
+		return v
+	}
+	return fallback
+}
+
+func (a *app) wakeSubs() {
+	if a.subWake == nil {
+		return
+	}
+	select {
+	case a.subWake <- struct{}{}:
+	default:
+	}
+}
+
+// subLoop refreshes enabled subscriptions whose per-subscription interval has
+// elapsed. It also wakes immediately when an interval is changed.
+func (a *app) subLoop() {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+		case <-a.subWake:
+		}
+		a.refreshDueSubscriptions()
+	}
+}
+
+func (a *app) refreshDueSubscriptions() {
+	now := time.Now().Unix()
+	a.subsMu.RLock()
+	subs := make([]Subscription, 0, len(a.subs))
+	for _, s := range a.subs {
+		subs = append(subs, *s)
+	}
+	a.subsMu.RUnlock()
+	for _, s := range subs {
+		if !s.Enabled || s.Interval <= 0 {
+			continue
+		}
+		last := a.subLastChecked(s.ID, s.Updated)
+		if !subDue(last, now, s.Interval) {
+			continue
+		}
+		// Claim the slot before the network call so a slow refresh cannot be
+		// started twice by the next tick.
+		a.markSubChecked(s.ID, now)
+		if _, err := a.refreshSubscription(s.ID); err != nil {
+			// Already logged; the next attempt waits for a full interval.
+		}
+	}
+}
+
+func (a *app) setSubscriptionInterval(id string, hours int) error {
+	if hours < 0 || hours > maxSubInterval {
+		return fmt.Errorf("interval must be 0..%d hours", maxSubInterval)
+	}
+	if a.findSubscription(id) == nil {
+		return errors.New("unknown subscription")
+	}
+	if _, err := uciCmd("set", a.uciSection(id)+".interval="+strconv.Itoa(hours)); err != nil {
+		return err
+	}
+	if _, err := uciCmd("commit", a.uciConf); err != nil {
+		return err
+	}
+	if err := a.loadSubscriptionsUCI(); err != nil {
+		return err
+	}
+	a.wakeSubs()
+	return nil
 }
 
 func (a *app) handleSubscriptions(w http.ResponseWriter, r *http.Request) {
@@ -464,4 +756,26 @@ func (a *app) handleSubscriptionDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonOut(w, map[string]any{"ok": true})
+}
+
+func (a *app) handleSubscriptionInterval(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := parseForm(w, r); err != nil {
+		jsonOut(w, map[string]any{"ok": false, "error": "invalid form"})
+		return
+	}
+	id := strings.TrimSpace(r.FormValue("id"))
+	hours, err := strconv.Atoi(strings.TrimSpace(r.FormValue("interval")))
+	if err != nil {
+		jsonOut(w, map[string]any{"ok": false, "error": "interval must be a number"})
+		return
+	}
+	if err := a.setSubscriptionInterval(id, hours); err != nil {
+		jsonOut(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	jsonOut(w, map[string]any{"ok": true, "interval": hours})
 }

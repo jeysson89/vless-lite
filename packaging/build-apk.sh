@@ -11,7 +11,7 @@ SRC="$(dirname "$HERE")"
 OUT="${1:-$SRC/dist}"
 APK_BIN="${APK_BIN:-$HOME/apkbuild/sbin/apk.static}"
 NAME="vless-lite"
-VER="1.10.0-r1"
+VER="1.11.0-r1"
 
 [ -x "$APK_BIN" ] || { echo "error: apk.static not found at $APK_BIN" >&2; exit 1; }
 command -v unshare >/dev/null || { echo "error: unshare not found" >&2; exit 1; }

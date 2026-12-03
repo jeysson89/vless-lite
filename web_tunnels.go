@@ -83,6 +83,28 @@ func (a *app) handleTunnelDelete(w http.ResponseWriter, r *http.Request) {
 	jsonOut(w, map[string]any{"ok": true})
 }
 
+func (a *app) handleTunnelDeleteBulk(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := parseForm(w, r); err != nil {
+		jsonOut(w, map[string]any{"ok": false, "error": "invalid form"})
+		return
+	}
+	raw := strings.TrimSpace(r.FormValue("ids"))
+	if raw == "" {
+		jsonOut(w, map[string]any{"ok": false, "error": "ids required"})
+		return
+	}
+	n, err := a.deleteTunnels(strings.Split(raw, ","))
+	if err != nil {
+		jsonOut(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	jsonOut(w, map[string]any{"ok": true, "count": n})
+}
+
 func (a *app) handleTunnelSelect(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
