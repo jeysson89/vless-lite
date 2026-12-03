@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const version = "1.9.6"
+const version = "1.10.0"
 
 var verbose bool
 var dumpDir string
@@ -98,6 +98,10 @@ type app struct {
 	probeWake     chan struct{}
 	autoLoopMu    sync.Mutex
 	autoRunning   bool
+
+	subsMu  sync.RWMutex
+	subs    []*Subscription
+	subOpMu sync.Mutex
 
 	updMu sync.Mutex
 	upd   updateState
@@ -640,6 +644,9 @@ func main() {
 	if err := a.initTunnels(rawLink); err != nil {
 		log.Fatalf("init tunnels: %v", err)
 	}
+	if err := a.loadSubscriptionsUCI(); err != nil {
+		log.Printf("subscriptions: %v", err)
+	}
 	log.Printf("vless-lite %s -> %d tunnels, mode=%s", version, len(a.tunnels), *mode)
 
 	if *socks != "" {
@@ -684,6 +691,15 @@ func main() {
 				log.Printf("web: %v", err)
 			}
 		}()
+	}
+
+	// Refresh saved subscriptions in the background on every start. A failed
+	// fetch leaves the tunnels imported by the previous successful refresh.
+	a.subsMu.RLock()
+	hasSubs := len(a.subs) > 0
+	a.subsMu.RUnlock()
+	if hasSubs {
+		go a.refreshAllSubscriptions()
 	}
 
 	if *mode == "split" && usesLocalDNS(*dnsMode) {

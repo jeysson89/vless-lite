@@ -118,6 +118,21 @@
 		<textarea id="tun-link" placeholder="vless://uuid@host:port?security=reality..."></textarea>
 		<button onclick="addTunnel()">Добавить</button>
 	</div>
+
+	<div class="card">
+		<h2>Подписки</h2>
+		<div class="sub">Ссылка на список vless://, vmess:// или ss:// (в том числе base64). При обновлении
+			импортированные туннели заменяются, добавленные вручную не трогаются.</div>
+		<div id="sub-list"></div>
+		<div id="sub-msg" class="sub"></div>
+
+		<h3>Добавить подписку</h3>
+		<label>Название (необязательно)</label>
+		<input type="text" id="sub-name" placeholder="например, основной провайдер">
+		<label>Ссылка подписки</label>
+		<input type="text" id="sub-url" placeholder="https://example.com/sub?token=...">
+		<button onclick="addSubscription()">Добавить подписку</button>
+	</div>
 </div>
 
 <!-- Маршрутизация -->

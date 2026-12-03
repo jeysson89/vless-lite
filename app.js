@@ -4,6 +4,7 @@
 
 	var API = window.VLESS_API_BASE || "/api";
 	var tunItems = [];
+	var subItems = [];
 	var routingLoaded = false;
 
 	function $(id) { return document.getElementById(id); }
@@ -65,7 +66,7 @@
 			tabs[j].classList.toggle("cbi-tab-disabled", !on);
 		}
 		if (btn) btn.blur();
-		if (name === "tunnels") { loadSettings(); loadTunnels(); }
+		if (name === "tunnels") { loadSettings(); loadTunnels(); loadSubscriptions(); }
 		if (name === "log") loadLog();
 		if (name === "routing") { loadLists(); loadCustom(); loadDevices(); api("/status").then(fillRouting).catch(function () {}); }
 		if (name === "monitor") { monData = null; loadSettings(); loadMonitor(); }
@@ -235,6 +236,100 @@
 				: "ошибка: " + r.error);
 			return loadTunnels();
 		}).catch(function (e) { msg("tunnels-msg", "ошибка: " + e.message); });
+	}
+
+	// ---- subscriptions ----------------------------------------------------
+	function subTime(ts) {
+		if (!ts) return "ещё не обновлялась";
+		try { return new Date(ts * 1000).toLocaleString(); } catch (e) { return "—"; }
+	}
+
+	function subSource(url) {
+		return String(url || "").replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+	}
+
+	function renderSubscriptions(items) {
+		subItems = items || [];
+		var box = $("sub-list");
+		if (!box) return;
+		box.textContent = "";
+		if (!items || !items.length) {
+			box.appendChild(el("div", "sub", "Подписок нет. Добавьте ссылку ниже."));
+			return;
+		}
+		var table = el("table");
+		var head = el("tr");
+		["Название", "Источник", "Туннелей", "Обновлено", ""].forEach(function (h) {
+			head.appendChild(el("th", "", h));
+		});
+		table.appendChild(head);
+		items.forEach(function (s) {
+			var tr = el("tr");
+			var tdName = el("td");
+			tdName.appendChild(document.createTextNode(s.name || s.id));
+			if (s.error) tdName.appendChild(el("div", "off", s.error));
+			tr.appendChild(tdName);
+
+			var tdSrc = el("td", "sub", subSource(s.url));
+			tdSrc.title = s.url || "";
+			tr.appendChild(tdSrc);
+
+			tr.appendChild(el("td", "sub", String(s.count || 0)));
+			tr.appendChild(el("td", "sub", subTime(s.updated)));
+
+			var tdAct = el("td");
+			var bRef = el("button", "sec", "Обновить");
+			bRef.style.margin = "0 4px 0 0";
+			bRef.addEventListener("click", function () { refreshSubscription(s.id, s.name); });
+			var bDel = el("button", "sec", "Удалить");
+			bDel.style.margin = "0";
+			bDel.addEventListener("click", function () { deleteSubscription(s.id, s.name); });
+			tdAct.appendChild(bRef);
+			tdAct.appendChild(bDel);
+			tr.appendChild(tdAct);
+			table.appendChild(tr);
+		});
+		box.appendChild(table);
+	}
+
+	function loadSubscriptions() {
+		return api("/subscriptions").then(renderSubscriptions).catch(function (e) {
+			msg("sub-msg", "ошибка: " + e.message);
+		});
+	}
+
+	function addSubscription() {
+		var url = $("sub-url");
+		var name = $("sub-name");
+		if (!url || !url.value.trim()) { msg("sub-msg", "вставьте ссылку подписки"); return; }
+		msg("sub-msg", "загружаю подписку…");
+		post("/subscriptions/add", { url: url.value.trim(), name: name ? name.value.trim() : "" })
+			.then(function (r) {
+				if (!r.ok) { msg("sub-msg", "ошибка: " + r.error); return; }
+				if (url) url.value = "";
+				if (name) name.value = "";
+				msg("sub-msg", r.error ? ("подписка сохранена, но обновление не удалось: " + r.error)
+					: ("подписка добавлена: туннелей " + (r.count || 0)));
+				return Promise.all([loadSubscriptions(), loadTunnels()]);
+			}).catch(function (e) { msg("sub-msg", "ошибка: " + e.message); });
+	}
+
+	function refreshSubscription(id, name) {
+		msg("sub-msg", "обновляю подписку…");
+		post("/subscriptions/refresh", { id: id }).then(function (r) {
+			if (!r.ok) { msg("sub-msg", "ошибка: " + r.error); return; }
+			msg("sub-msg", "обновлено: туннелей " + (r.count || 0));
+			return Promise.all([loadSubscriptions(), loadTunnels()]);
+		}).catch(function (e) { msg("sub-msg", "ошибка: " + e.message); });
+	}
+
+	function deleteSubscription(id, name) {
+		if (!confirm("Удалить подписку «" + (name || id) + "» и все импортированные ею туннели?")) return;
+		msg("sub-msg", "удаляю…");
+		post("/subscriptions/delete", { id: id }).then(function (r) {
+			msg("sub-msg", r.ok ? "подписка удалена" : "ошибка: " + r.error);
+			return Promise.all([loadSubscriptions(), loadTunnels()]);
+		}).catch(function (e) { msg("sub-msg", "ошибка: " + e.message); });
 	}
 
 	function addTunnel() {
@@ -906,6 +1001,7 @@
 			return api("/status").then(fillRouting);
 		}).catch(function () {});
 		loadTunnels();
+		loadSubscriptions();
 		loadSettings();
 		loadLog();
 		loadCustom();
@@ -925,6 +1021,9 @@
 	window.switchTab = switchTab;
 	window.testT = testTunnel;
 	window.addTunnel = addTunnel;
+	window.addSubscription = addSubscription;
+	window.refreshSubscription = refreshSubscription;
+	window.deleteSubscription = deleteSubscription;
 	window.deleteTunnel = deleteTunnel;
 	window.selectTunnel = selectTunnel;
 	window.probeTunnels = probeTunnels;

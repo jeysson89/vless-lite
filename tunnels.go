@@ -28,6 +28,7 @@ type Tunnel struct {
 	Server  string `json:"server"`
 	Scheme  string `json:"scheme"`
 	Kind    string `json:"kind"`
+	Source  string `json:"source"`
 	Active  bool   `json:"active"`
 
 	OK      bool   `json:"ok"`
@@ -139,7 +140,7 @@ func parseUCITunnels(data []byte) ([]*Tunnel, string, bool, error) {
 		opts := doc.Values[s.name]
 		link := strval(opts["link"])
 		name := strval(opts["name"])
-		t := &Tunnel{ID: s.name, Name: name, Link: link, Enabled: strval(opts["enabled"]) != "0"}
+		t := &Tunnel{ID: s.name, Name: name, Link: link, Enabled: strval(opts["enabled"]) != "0", Source: strval(opts["source"])}
 		if c, err := parseLink(link); err == nil {
 			t.cfg = c
 			t.Server = c.Server
@@ -356,7 +357,7 @@ func (a *app) setAuto(on bool) error {
 	return nil
 }
 
-func (a *app) addTunnel(name, link string) (string, error) {
+func (a *app) insertTunnel(name, link, source string, enabled bool) (string, error) {
 	c, err := parseLink(link)
 	if err != nil {
 		return "", err
@@ -372,11 +373,34 @@ func (a *app) addTunnel(name, link string) (string, error) {
 		_, e := uciCmd("set", a.uciSection(id)+"."+k+"="+v)
 		return e
 	}
-	for _, kv := range [][2]string{{"name", name}, {"link", link}, {"enabled", "1"}} {
-		if err := set(kv[0], kv[1]); err != nil {
+	ev := "0"
+	if enabled {
+		ev = "1"
+	}
+	kv := [][2]string{{"name", name}, {"link", link}, {"enabled", ev}}
+	if source != "" {
+		kv = append(kv, [2]string{"source", source})
+	}
+	for _, x := range kv {
+		if err := set(x[0], x[1]); err != nil {
 			uciCmd("delete", a.uciSection(id))
 			return "", err
 		}
+	}
+	return id, nil
+}
+
+func (a *app) addTunnel(name, link string) (string, error) {
+	c, err := parseLink(link)
+	if err != nil {
+		return "", err
+	}
+	if name == "" {
+		name = linkLabel(link, c)
+	}
+	id, err := a.insertTunnel(name, link, "", true)
+	if err != nil {
+		return "", err
 	}
 	if _, err := uciCmd("commit", a.uciConf); err != nil {
 		return "", err
