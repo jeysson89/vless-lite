@@ -36,7 +36,7 @@
 {% else %}
 
 <style>
-#vless-app{max-width:900px}
+#vless-app{max-width:none;width:100%}
 #vless-app .sub{color:var(--text-color-medium);font-size:12px}
 #vless-app .card{background:var(--background-color-high);border:1px solid var(--border-color-low);border-radius:4px;padding:14px 16px;margin-bottom:18px}
 #vless-app h2{font-size:18px;line-height:28px;margin:0 0 10px;color:var(--text-color-high)}
