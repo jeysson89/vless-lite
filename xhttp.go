@@ -284,6 +284,7 @@ func (c *Config) newXHTTPConn(tr *http.Transport, scheme string) (net.Conn, erro
 		tr:     tr,
 		cancel: cancel,
 		respCh: make(chan xhttpResponse, 1),
+		done:   make(chan struct{}),
 		raddr:  &net.TCPAddr{IP: net.ParseIP(c.Server), Port: c.Port},
 	}
 	go func() {
@@ -299,6 +300,11 @@ func (c *Config) newXHTTPConn(tr *http.Transport, scheme string) (net.Conn, erro
 			return
 		}
 		x.respCh <- xhttpResponse{resp: resp}
+		// Close may have raced with the check above. It drains respCh, but if
+		// its drain already ran, close the body here so it cannot leak.
+		if x.closed.Load() {
+			resp.Body.Close()
+		}
 	}()
 	return x, nil
 }
@@ -320,6 +326,10 @@ type xhttpConn struct {
 
 	wmu sync.Mutex
 
+	// done is closed by Close so a Read blocked waiting for the response
+	// header returns immediately instead of hanging on respCh.
+	done chan struct{}
+
 	rbuf []byte
 	// scratch is reused between reads; Read is called for every chunk and a
 	// fresh 32 KiB allocation each time churns the router's GC.
@@ -339,7 +349,12 @@ func (x *xhttpConn) response() (*http.Response, error) {
 	if x.resp != nil {
 		return x.resp, nil
 	}
-	r := <-x.respCh
+	var r xhttpResponse
+	select {
+	case r = <-x.respCh:
+	case <-x.done:
+		return nil, net.ErrClosed
+	}
 	if r.err != nil {
 		return nil, r.err
 	}
@@ -350,6 +365,12 @@ func (x *xhttpConn) response() (*http.Response, error) {
 		body, _ := io.ReadAll(io.LimitReader(r.resp.Body, 512))
 		r.resp.Body.Close()
 		return nil, fmt.Errorf("xhttp: HTTP %d from server: %s", r.resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	// Close may have run while we were receiving; it sets closed before taking
+	// respMu, so checking here under the lock guarantees the body is closed.
+	if x.closed.Load() {
+		r.resp.Body.Close()
+		return nil, net.ErrClosed
 	}
 	x.resp = r.resp
 	return r.resp, nil
@@ -400,16 +421,24 @@ func (x *xhttpConn) Read(p []byte) (int, error) {
 
 func (x *xhttpConn) Close() error {
 	x.closeOnce.Do(func() {
+		// Set the flag before taking respMu: response() checks it under the
+		// same lock, so either it publishes x.resp (and we close it below) or
+		// it observes the flag and closes the body itself.
 		x.closed.Store(true)
+		close(x.done)
 		x.cancel()
 		x.pw.Close()
 		x.respMu.Lock()
-		if x.resp != nil {
-			x.resp.Body.Close()
-		}
+		resp := x.resp
+		x.resp = nil
 		x.respMu.Unlock()
-		// A response may have arrived but never been consumed by Read; drain
-		// the channel so its body is closed too.
+		if resp != nil {
+			resp.Body.Close()
+		}
+		// A response may have arrived and never been consumed by Read; drain
+		// the channel so its body is closed too. If it arrives after this
+		// non-blocking drain, the RoundTrip goroutine sees closed and closes
+		// it there.
 		select {
 		case r := <-x.respCh:
 			if r.resp != nil {
@@ -424,6 +453,9 @@ func (x *xhttpConn) Close() error {
 }
 
 func (x *xhttpConn) setDeadline(t time.Time) error {
+	// An XHTTP tunnel is one bidirectional HTTP stream: the transport has no
+	// way to expire only reads or only writes, so any deadline tears the whole
+	// connection down. Callers treat a missed deadline as a dead tunnel.
 	x.dlMu.Lock()
 	defer x.dlMu.Unlock()
 	if x.dlTimer != nil {

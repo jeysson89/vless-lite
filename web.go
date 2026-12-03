@@ -653,7 +653,11 @@ func validDialHost(host string) bool {
 		return false
 	}
 	if ip := net.ParseIP(h); ip != nil {
-		if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsMulticast() {
+		// The target is reached by the remote exit, but rejecting private and
+		// special-use literals keeps the test endpoint from probing the exit
+		// node's internal network.
+		if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() ||
+			ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsMulticast() {
 			return false
 		}
 	}

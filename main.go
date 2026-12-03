@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const version = "1.9.3"
+const version = "1.9.4"
 
 var verbose bool
 var dumpDir string
@@ -494,6 +494,9 @@ func main() {
 	flag.Parse()
 	verbose = *vflag
 	dumpDir = *dump
+	// fwExemptHost resolves node hostnames directly, never through the local
+	// DoH proxy (which may itself run through the tunnel).
+	setFWUpstream(*upstream)
 
 	if *mode != "off" && *mode != "global" && *mode != "split" {
 		log.Fatalf("invalid mode %q", *mode)

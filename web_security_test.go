@@ -51,7 +51,7 @@ func TestValidDialHost(t *testing.T) {
 			t.Errorf("validDialHost(%q) = false, want true", h)
 		}
 	}
-	bad := []string{"", "example.com", "127.0.0.1:80", "[::1]:80", "a b:80", "example.com:0", "example.com:70000"}
+	bad := []string{"", "example.com", "127.0.0.1:80", "[::1]:80", "a b:80", "example.com:0", "example.com:70000", "192.168.1.1:80", "10.0.0.1:443", "[fc00::1]:443", "169.254.1.1:80"}
 	for _, h := range bad {
 		if validDialHost(h) {
 			t.Errorf("validDialHost(%q) = true, want false", h)
