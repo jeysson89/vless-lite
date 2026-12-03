@@ -27,6 +27,25 @@ func TestBestTunnelNoWorkingTunnel(t *testing.T) {
 	}
 }
 
+func TestConfigKind(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  *Config
+		want string
+	}{
+		{"nil", nil, ""},
+		{"vless reality tcp vision", &Config{Scheme: "vless", Security: "reality", Type: "tcp", Flow: "xtls-rprx-vision"}, "VLESS · Reality · TCP · Vision"},
+		{"vmess tls ws", &Config{Scheme: "vmess", Security: "tls", Type: "ws"}, "VMess · TLS · WS"},
+		{"vless none grpc", &Config{Scheme: "vless", Security: "none", Type: "grpc"}, "VLESS · gRPC"},
+		{"ss", &Config{Scheme: "ss", SSMethod: "aes-256-gcm"}, "Shadowsocks · aes-256-gcm"},
+	}
+	for _, c := range cases {
+		if got := c.cfg.kind(); got != c.want {
+			t.Errorf("%s: kind() = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 func TestParseUCITunnels(t *testing.T) {
 	data := []byte(`{
 		"values": {

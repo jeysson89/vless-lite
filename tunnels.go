@@ -27,6 +27,7 @@ type Tunnel struct {
 	Enabled bool   `json:"enabled"`
 	Server  string `json:"server"`
 	Scheme  string `json:"scheme"`
+	Kind    string `json:"kind"`
 	Active  bool   `json:"active"`
 
 	OK      bool   `json:"ok"`
@@ -35,6 +36,55 @@ type Tunnel struct {
 	Probed  int64  `json:"probed_at"`
 
 	cfg *Config
+}
+
+// kind is the short human-readable protocol label shown in the tunnel list.
+func (c *Config) kind() string {
+	if c == nil {
+		return ""
+	}
+	var parts []string
+	switch c.Scheme {
+	case "vless":
+		parts = append(parts, "VLESS")
+	case "vmess":
+		parts = append(parts, "VMess")
+	case "ss":
+		parts = append(parts, "Shadowsocks")
+		if c.SSMethod != "" {
+			parts = append(parts, c.SSMethod)
+		}
+		return strings.Join(parts, " · ")
+	default:
+		parts = append(parts, strings.ToUpper(c.Scheme))
+	}
+	labels := map[string]string{
+		"reality": "Reality",
+		"tls":     "TLS",
+		"none":    "",
+		"tcp":     "TCP",
+		"ws":      "WS",
+		"grpc":    "gRPC",
+		"xhttp":   "XHTTP",
+		"h2":      "H2",
+	}
+	add := func(s string) {
+		if s == "" {
+			return
+		}
+		if l, ok := labels[s]; ok {
+			s = l
+		}
+		if s != "" {
+			parts = append(parts, s)
+		}
+	}
+	add(c.Security)
+	add(c.Type)
+	if c.Flow == "xtls-rprx-vision" {
+		parts = append(parts, "Vision")
+	}
+	return strings.Join(parts, " · ")
 }
 
 func strval(v any) string {
@@ -210,6 +260,7 @@ func (a *app) tunnelItems() []Tunnel {
 	for _, t := range a.tunnels {
 		c := *t
 		c.Active = t.ID == a.activeID
+		c.Kind = t.cfg.kind()
 		out = append(out, c)
 	}
 	return out

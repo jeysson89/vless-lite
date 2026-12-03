@@ -6,18 +6,20 @@
 Бинарник: **8.7 МиБ**; пакет `.apk`/`.ipk` — ~3.2 МБ, после установки во flash
 остаётся ~4.6 МБ.
 
-## Возможности (v1.9.4)
+## Возможности (v1.9.5)
 
 ### Туннели и интерфейс
 
 - Несколько туннелей в UCI (`config tunnel`): VLESS (Reality/Vision, TLS, WS, gRPC, XHTTP), VMess и Shadowsocks (AEAD-2017 и SIP022).
 - Выбор активного туннеля вручную без перезапуска прокси; включение автовыбора самого быстрого
   (проверки пачками по 3 туннеля, чтобы не грузить CPU; настраиваемый интервал — по умолчанию 3 минуты).
+- В списке туннелей виден тип (протокол, security и транспорт), а кнопка **Исключить** отключает
+  плохой туннель без удаления; кнопка **Вернуть** снова разрешает его авто-выбор.
 - Нативная страница LuCI с вкладками **Статус / Туннели / Маршрутизация / Мониторинг / Лог**; iframe не используется. Standalone-страницы нет: `:8080` отдаёт только API и `app.js`, корень и любые другие пути возвращают 404.
 - Вкладка «Статус» показывает версию приложения, активный туннель и режим, число туннелей (рабочих/всего) и авто-выбор, адрес сервера с задержкой, SOCKS/REDIRECT, политику DNS и загруженные списки с числом доменов.
 - Старый `/etc/vless.link` поддерживается как fallback, если UCI-секций туннелей ещё нет.
 
-### Безопасность (1.9.4)
+### Безопасность (1.9.5)
 
 - Отдельного пароля API по умолчанию нет: страница открывается только после входа в LuCI.
   При необходимости задайте `webpass` — пароль будет подставлен в страницу автоматически,
@@ -166,8 +168,8 @@ go build -trimpath -ldflags "-s -w" -o vlessclient_mipsle .
 
 | Платформа | Файл | Установка |
 |---|---|---|
-| OpenWrt 24.10 (opkg) | [`vless-lite_1.9.4-r1_mipsel_24kc.ipk`](dist/vless-lite_1.9.4-r1_mipsel_24kc.ipk) | `opkg install vless-lite_*.ipk` |
-| OpenWrt 25 (apk) | [`vless-lite-1.9.4-r1.apk`](dist/vless-lite-1.9.4-r1.apk) | `apk add --allow-untrusted vless-lite-*.apk` |
+| OpenWrt 24.10 (opkg) | [`vless-lite_1.9.5-r1_mipsel_24kc.ipk`](dist/vless-lite_1.9.5-r1_mipsel_24kc.ipk) | `opkg install vless-lite_*.ipk` |
+| OpenWrt 25 (apk) | [`vless-lite-1.9.5-r1.apk`](dist/vless-lite-1.9.5-r1.apk) | `apk add --allow-untrusted vless-lite-*.apk` |
 
 Установка одной командой (сама определяет apk/opkg и качает пакет с одного из
 зеркал, если `github.com` недоступен):
@@ -176,7 +178,7 @@ go build -trimpath -ldflags "-s -w" -o vlessclient_mipsle .
 wget -O - https://raw.githubusercontent.com/jeysson89/vless-lite/main/install.sh | sh
 ```
 
-Параметры установщика: `--version 1.9.4-r1`, `--file /tmp/pkg.apk` (локальный
+Параметры установщика: `--version 1.9.5-r1`, `--file /tmp/pkg.apk` (локальный
 файл), `--uninstall` (удаляет пакет, конфиг `/etc/config/vless` сохраняется).
 
 Пакет содержит демон, `vless-fw`, init-скрипт, пункт меню, ucode-шаблон и

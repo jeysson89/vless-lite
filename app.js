@@ -140,6 +140,8 @@
 		if (!t.enabled) tdName.appendChild(el("span", "sub", " · выключен"));
 		tr.appendChild(tdName);
 
+		tr.appendChild(el("td", "sub", t.kind || "—"));
+
 		tr.appendChild(el("td", "sub", (t.scheme === "ss" ? "ss://" : "") + (t.server || "—")));
 
 		var tdState = el("td");
@@ -159,10 +161,17 @@
 		var bSel = el("button", "sec", "Выбрать");
 		bSel.style.margin = "0 4px 0 0";
 		bSel.addEventListener("click", function () { selectTunnel(t.id); });
+		var bEx = el("button", "sec", t.enabled ? "Исключить" : "Вернуть");
+		bEx.style.margin = "0 4px 0 0";
+		bEx.title = t.enabled
+			? "Не использовать этот туннель в авто-выборе"
+			: "Снова разрешить авто-выбор этого туннеля";
+		bEx.addEventListener("click", function () { toggleTunnel(t); });
 		var bDel = el("button", "sec", "Удалить");
 		bDel.style.margin = "0";
 		bDel.addEventListener("click", function () { deleteTunnel(t.id, t.name); });
 		tdAct.appendChild(bSel);
+		tdAct.appendChild(bEx);
 		tdAct.appendChild(bDel);
 		tr.appendChild(tdAct);
 
@@ -180,7 +189,7 @@
 		}
 		var table = el("table");
 		var head = el("tr");
-		["", "Название", "Сервер", "Состояние", ""].forEach(function (h) {
+		["", "Название", "Тип", "Сервер", "Состояние", "Действия"].forEach(function (h) {
 			head.appendChild(el("th", "", h));
 		});
 		table.appendChild(head);
@@ -206,6 +215,24 @@
 		if (!confirm("Удалить туннель «" + (name || id) + "»?")) return;
 		post("/tunnels/delete", { id: id }).then(function (r) {
 			msg("tunnels-msg", r.ok ? "удалён" : "ошибка: " + r.error);
+			return loadTunnels();
+		}).catch(function (e) { msg("tunnels-msg", "ошибка: " + e.message); });
+	}
+
+	function toggleTunnel(t) {
+		var enable = !t.enabled;
+		var text = enable
+			? "Снова участвовать в авто-выборе туннеля «" + (t.name || t.id) + "»?"
+			: "Исключить туннель «" + (t.name || t.id) + "» из авто-выбора?";
+		if (!enable && t.active) {
+			text = "Это активный туннель. Исключить его и переключиться на другой?";
+		}
+		if (!confirm(text)) return;
+		msg("tunnels-msg", enable ? "включаю…" : "исключаю…");
+		post("/tunnels/toggle", { id: t.id, enabled: enable ? "1" : "0" }).then(function (r) {
+			msg("tunnels-msg", r.ok
+				? (enable ? "туннель снова участвует в авто-выборе" : "туннель исключён из авто-выбора")
+				: "ошибка: " + r.error);
 			return loadTunnels();
 		}).catch(function (e) { msg("tunnels-msg", "ошибка: " + e.message); });
 	}

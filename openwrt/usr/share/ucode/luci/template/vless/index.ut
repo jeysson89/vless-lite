@@ -56,6 +56,8 @@
 #vless-app .on{color:var(--success-color-high)}
 #vless-app .off{color:var(--error-color-high)}
 #vless-app table{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px}
+#vless-app #tun-list{overflow-x:auto}
+#vless-app #tun-list table{min-width:760px}
 #vless-app th{text-align:left;padding:7px 6px;border-bottom:1px solid var(--border-color-medium);font-weight:700;color:var(--text-color-high)}
 #vless-app td{text-align:left;padding:6px;border-bottom:1px solid var(--border-color-low);vertical-align:middle;color:var(--text-color-high)}
 #vless-app .ol{white-space:pre-wrap;font:12px var(--font-mono);color:var(--text-color-medium);max-height:320px;overflow:auto;background:var(--background-color-low);border:1px solid var(--border-color-low);border-radius:3px;padding:8px}

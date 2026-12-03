@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const version = "1.9.4"
+const version = "1.9.5"
 
 var verbose bool
 var dumpDir string
