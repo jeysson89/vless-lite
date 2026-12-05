@@ -64,6 +64,8 @@ if [ "$DO_UNINSTALL" = "1" ]; then
 	exit 0
 fi
 
+TAG="v${VERSION%%-*}"
+
 if [ "$PM" = "apk" ]; then
 	FILE="vless-lite-$VERSION.apk"
 else
@@ -113,7 +115,6 @@ if [ -n "$PKG" ]; then
 	PKGPATH="$PKG"
 	echo "Using local package: $PKG"
 else
-	TAG="v${VERSION%%-*}"
 	URLS="
 https://raw.githubusercontent.com/$REPO/$TAG/dist/$FILE
 https://cdn.jsdelivr.net/gh/$REPO@$TAG/dist/$FILE
@@ -149,13 +150,45 @@ https://github.com/$REPO/releases/download/$TAG/$FILE
 	done
 fi
 
+# --- trust the package signing key --------------------------------------------
+# The .apk is signed with the project key. apk only accepts it once the matching
+# public key is in /etc/apk/keys; without it the install falls back to
+# --allow-untrusted (the SHA256SUMS check above still protects the download).
+KEY_OK=0
+if [ "$PM" = "apk" ]; then
+	for url in \
+		"https://raw.githubusercontent.com/$REPO/$TAG/dist/vless-lite.pem" \
+		"https://cdn.jsdelivr.net/gh/$REPO@$TAG/dist/vless-lite.pem" \
+		"https://github.com/$REPO/releases/download/$TAG/vless-lite.pem"
+	do
+		if download "$url" "$TMP/vless-lite.pem"; then
+			mkdir -p /etc/apk/keys
+			cp "$TMP/vless-lite.pem" /etc/apk/keys/vless-lite.pem
+			KEY_OK=1
+			echo "Installed package signing key: /etc/apk/keys/vless-lite.pem"
+			break
+		fi
+	done
+	if [ "$KEY_OK" != "1" ]; then
+		echo "warning: could not download the signing key; falling back to --allow-untrusted" >&2
+	fi
+fi
+
 # --- install ------------------------------------------------------------------
 echo "Installing $FILE ..."
 if [ "$PM" = "apk" ]; then
-	if apk info -e vless-lite >/dev/null 2>&1; then
-		apk add --allow-untrusted --force-reinstall "$PKGPATH"
+	if [ "$KEY_OK" = "1" ]; then
+		if apk info -e vless-lite >/dev/null 2>&1; then
+			apk add --force-reinstall "$PKGPATH"
+		else
+			apk add "$PKGPATH"
+		fi
 	else
-		apk add --allow-untrusted "$PKGPATH"
+		if apk info -e vless-lite >/dev/null 2>&1; then
+			apk add --allow-untrusted --force-reinstall "$PKGPATH"
+		else
+			apk add --allow-untrusted "$PKGPATH"
+		fi
 	fi
 else
 	opkg install "$PKGPATH"

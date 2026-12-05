@@ -11,6 +11,10 @@
 err.log
 out.log
 
+# Private signing keys (the public key is committed)
+*.key
+packaging/keys/*.key
+
 # Editor / OS noise
 .DS_Store
 Thumbs.db

@@ -10,6 +10,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$(dirname "$HERE")"
 OUT="${1:-$SRC/dist}"
 APK_BIN="${APK_BIN:-$HOME/apkbuild/sbin/apk.static}"
+SIGN_KEY="${APK_SIGN_KEY:-$HOME/.vless-lite/signing.key}"
+SIGN_PUB="$HERE/keys/vless-lite.pem"
 NAME="vless-lite"
 VER="1.11.0-r1"
 
@@ -69,6 +71,24 @@ export SRC OUT BUILD NAME VER APK_BIN
 # A user namespace is the only way to hand root:root to apk mkpkg without real
 # root: apk.static is statically linked, so fakeroot cannot intercept its stats.
 unshare -r -- bash "$BUILD/inner.sh"
+
+# apk adbsign needs --allow-untrusted even when signing an unsigned package:
+# without it, it reports "UNTRUSTED signature" and leaves the file unchanged.
+if [ -f "$SIGN_KEY" ]; then
+  echo
+  echo "== signing: $SIGN_KEY"
+  "$APK_BIN" adbsign --allow-untrusted --sign-key "$SIGN_KEY" "$OUT/$NAME-$VER.apk"
+  if [ -f "$SIGN_PUB" ]; then
+    "$APK_BIN" verify --keys-dir "$HERE/keys" "$OUT/$NAME-$VER.apk"
+    cp "$SIGN_PUB" "$OUT/$NAME.pem"
+  else
+    echo "warning: public key not found at $SIGN_PUB; skipping verification" >&2
+  fi
+else
+  echo
+  echo "warning: signing key not found at $SIGN_KEY; package left unsigned" >&2
+  echo "         set APK_SIGN_KEY=/path/to/signing.key to sign" >&2
+fi
 
 echo
 echo "== package:"

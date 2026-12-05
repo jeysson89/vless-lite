@@ -174,7 +174,19 @@ go build -trimpath -ldflags "-s -w" -o vlessclient_mipsle .
 | Платформа | Файл | Установка |
 |---|---|---|
 | OpenWrt 24.10 (opkg) | [`vless-lite_1.11.0-r1_mipsel_24kc.ipk`](dist/vless-lite_1.11.0-r1_mipsel_24kc.ipk) | `opkg install vless-lite_*.ipk` |
-| OpenWrt 25 (apk) | [`vless-lite-1.11.0-r1.apk`](dist/vless-lite-1.11.0-r1.apk) | `apk add --allow-untrusted vless-lite-*.apk` |
+| OpenWrt 25 (apk) | [`vless-lite-1.11.0-r1.apk`](dist/vless-lite-1.11.0-r1.apk) | `apk add vless-lite-*.apk` |
+
+Для `.apk` нужен открытый ключ проекта. Установщик добавляет его сам, а при
+ручной установке или загрузке через LuCI (**System → Software**) сначала
+скопируйте ключ:
+
+```sh
+mkdir -p /etc/apk/keys
+wget -O /etc/apk/keys/vless-lite.pem \
+  https://raw.githubusercontent.com/jeysson89/vless-lite/v1.11.0/dist/vless-lite.pem
+```
+
+После этого `apk add` и LuCI принимают пакет без `--allow-untrusted`.
 
 Установка одной командой (сама определяет apk/opkg и качает пакет с одного из
 зеркал, если `github.com` недоступен):
@@ -190,9 +202,11 @@ wget -O - https://raw.githubusercontent.com/jeysson89/vless-lite/main/install.sh
 `/usr/share/vless/vless.config` (шаблон конфига). Существующий `/etc/config/vless`
 при установке и обновлении не перезаписывается. На чистой установке он создаётся
 из шаблона с `enabled=1` и `mode=off`: демон сразу поднимает API/UI (страница LuCI
-работает даже без туннелей), а маршрутизацию пользователь включает сам. Пакеты не
-подписаны ключом OpenWrt, поэтому для apk нужен `--allow-untrusted`; opkg
-устанавливает локальный `.ipk` без дополнительных флагов.
+работает даже без туннелей), а маршрутизацию пользователь включает сам. Пакет
+`.apk` подписан ключом проекта (RSA 4096, открытая часть —
+[`dist/vless-lite.pem`](dist/vless-lite.pem)); после добавления ключа в
+`/etc/apk/keys` apk проверяет подпись и не требует `--allow-untrusted`. Локальный
+`.ipk` для opkg ставится без флагов: opkg не проверяет подписи локальных файлов.
 
 Сборка:
 
@@ -208,6 +222,12 @@ python packaging/build-ipk.py
 бинарник. Внутри пакета файлы принадлежат `root:root`; для apk это обеспечивает
 user-namespace (`unshare -r`), потому что `apk.static` статический и `fakeroot`
 его не перехватывает.
+
+Подпись `.apk`: `build-apk.sh` берёт закрытый ключ из `~/.vless-lite/signing.key`
+(или `$APK_SIGN_KEY`) и проверяет результат открытым ключом из
+`packaging/keys/vless-lite.pem`. Без ключа пакет собирается неподписанным, с
+предупреждением. Ключи и их пересоздание описаны в
+[`packaging/keys/README.md`](packaging/keys/README.md).
 
 ## Запуск (вручную, для тестов)
 
