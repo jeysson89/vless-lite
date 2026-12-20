@@ -162,9 +162,13 @@ Android, iOS и Windows проверяют Wi-Fi запросом к своем�
 ## Сборка
 
 ```sh
-# Windows
+# Windows, mipsel (MT7621 и т.п.)
 GOOS=linux GOARCH=mipsle GOMIPS=softfloat CGO_ENABLED=0 \
 go build -trimpath -ldflags "-s -w" -o vlessclient_mipsle .
+
+# Windows, arm64 (Xiaomi AX3000T, mediatek/filogic и другие aarch64)
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
+go build -trimpath -ldflags "-s -w" -o vlessclient_arm64 .
 ```
 
 ## Пакеты OpenWrt
@@ -173,8 +177,13 @@ go build -trimpath -ldflags "-s -w" -o vlessclient_mipsle .
 
 | Платформа | Файл | Установка |
 |---|---|---|
-| OpenWrt 24.10 (opkg) | [`vless-lite_1.11.0-r1_mipsel_24kc.ipk`](dist/vless-lite_1.11.0-r1_mipsel_24kc.ipk) | `opkg install vless-lite_*.ipk` |
-| OpenWrt 25 (apk) | [`vless-lite-1.11.0-r1.apk`](dist/vless-lite-1.11.0-r1.apk) | `apk add vless-lite-*.apk` |
+| OpenWrt 24.10, mipsel_24kc (opkg) | [`vless-lite_1.11.0-r1_mipsel_24kc.ipk`](dist/vless-lite_1.11.0-r1_mipsel_24kc.ipk) | `opkg install vless-lite_1.11.0-r1_mipsel_24kc.ipk` |
+| OpenWrt 24.10, aarch64_cortex-a53 (opkg) | [`vless-lite_1.11.0-r1_aarch64_cortex-a53.ipk`](dist/vless-lite_1.11.0-r1_aarch64_cortex-a53.ipk) | `opkg install vless-lite_1.11.0-r1_aarch64_cortex-a53.ipk` |
+| OpenWrt 25, mipsel_24kc (apk) | [`vless-lite-1.11.0-r1.apk`](dist/vless-lite-1.11.0-r1.apk) | `apk add vless-lite-*.apk` |
+
+Пакет для OpenWrt 24.10 должен совпадать с архитектурой роутера: `mediatek/filogic`
+(в том числе Xiaomi AX3000T) — это `aarch64_cortex-a53`, а не `mipsel_24kc`.
+Установщик ниже определяет архитектуру сам.
 
 Для `.apk` нужен открытый ключ проекта. Установщик добавляет его сам, а при
 ручной установке или загрузке через LuCI (**System → Software**) сначала
@@ -211,14 +220,18 @@ wget -O - https://raw.githubusercontent.com/jeysson89/vless-lite/main/install.sh
 Сборка:
 
 ```sh
-# .apk — нужен apk.static из apk-tools >= 3.0 и unshare (на Windows через WSL)
+# .apk (mipsel_24kc) — нужен apk.static из apk-tools >= 3.0 и unshare (на Windows через WSL)
 wsl -e bash packaging/build-apk.sh
 
-# .ipk — чистый Python, Linux-утилиты не нужны
+# .ipk mipsel_24kc — чистый Python, Linux-утилиты не нужны
 python packaging/build-ipk.py
+
+# .ipk aarch64_cortex-a53 (Xiaomi AX3000T / mediatek/filogic)
+python packaging/build-ipk.py --arch aarch64_cortex-a53
 ```
 
-Оба скрипта берут `vlessclient_mipsle` из корня проекта, поэтому сначала соберите
+`build-apk.sh` берёт `vlessclient_mipsle`, а `build-ipk.py` — `vlessclient_mipsle`
+или `vlessclient_arm64` в зависимости от `--arch`, поэтому сначала соберите нужный
 бинарник. Внутри пакета файлы принадлежат `root:root`; для apk это обеспечивает
 user-namespace (`unshare -r`), потому что `apk.static` статический и `fakeroot`
 его не перехватывает.

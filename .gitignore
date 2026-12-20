@@ -1,5 +1,6 @@
 # Build artefacts
 /vlessclient_mipsle
+/vlessclient_arm64
 /vlessclient
 /vlesslite_test.exe
 /vlesslite_test.exe~

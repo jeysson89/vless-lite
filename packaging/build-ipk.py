@@ -5,8 +5,9 @@ OpenWrt .ipk files are gzip-compressed tar archives (not `ar`) that hold
 `./debian-binary`, `./data.tar.gz` and `./control.tar.gz`.  Everything is
 written here so the build needs no Linux tooling.
 
-Usage:  python packaging/build-ipk.py [output-dir]
+Usage:  python packaging/build-ipk.py [--arch ARCH] [output-dir]
 """
+import argparse
 import io
 import os
 import sys
@@ -16,25 +17,33 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SRC = HERE.parent
-OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else SRC / "dist"
 
 NAME = "vless-lite"
 VER = "1.11.0-r1"
-ARCH = "mipsel_24kc"
 MTIME = int(time.time())
 
-# (path inside the package, source file, mode)
-FILES = [
-    ("usr/bin/vlessclient", SRC / "vlessclient_mipsle", 0o755),
-    ("usr/bin/vless-fw", SRC / "openwrt/usr/bin/vless-fw", 0o755),
-    ("etc/init.d/vless", SRC / "openwrt/etc/init.d/vless", 0o755),
-    ("usr/share/vless/vless.config", SRC / "openwrt/etc/config/vless", 0o644),
-    ("usr/share/luci/menu.d/vless.json", SRC / "openwrt/usr/share/luci/menu.d/vless.json", 0o644),
-    ("usr/share/ucode/luci/controller/admin/vless.uc",
-     SRC / "openwrt/usr/share/ucode/luci/controller/admin/vless.uc", 0o644),
-    ("usr/share/ucode/luci/template/vless/index.ut",
-     SRC / "openwrt/usr/share/ucode/luci/template/vless/index.ut", 0o644),
-]
+# Target architecture -> Go binary built for it (see README build commands).
+ARCHES = {
+    "mipsel_24kc": "vlessclient_mipsle",
+    "aarch64_cortex-a53": "vlessclient_arm64",
+}
+DEFAULT_ARCH = "mipsel_24kc"
+
+
+def package_files(arch):
+    """Return (path inside the package, source file, mode) tuples."""
+    binary = ARCHES[arch]
+    return [
+        ("usr/bin/vlessclient", SRC / binary, 0o755),
+        ("usr/bin/vless-fw", SRC / "openwrt/usr/bin/vless-fw", 0o755),
+        ("etc/init.d/vless", SRC / "openwrt/etc/init.d/vless", 0o755),
+        ("usr/share/vless/vless.config", SRC / "openwrt/etc/config/vless", 0o644),
+        ("usr/share/luci/menu.d/vless.json", SRC / "openwrt/usr/share/luci/menu.d/vless.json", 0o644),
+        ("usr/share/ucode/luci/controller/admin/vless.uc",
+         SRC / "openwrt/usr/share/ucode/luci/controller/admin/vless.uc", 0o644),
+        ("usr/share/ucode/luci/template/vless/index.ut",
+         SRC / "openwrt/usr/share/ucode/luci/template/vless/index.ut", 0o644),
+    ]
 
 DIRS = [
     "etc", "etc/init.d", "etc/vless", "etc/vless/lists",
@@ -77,18 +86,18 @@ def add_file(tf: tarfile.TarFile, name: str, data: bytes, mode: int) -> None:
     tf.addfile(tarinfo("./" + name, mode, len(data)), io.BytesIO(data))
 
 
-def make_data_tar() -> bytes:
+def make_data_tar(files) -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz", compresslevel=9) as tf:
         add_dir(tf, "")
         for d in DIRS:
             add_dir(tf, d)
-        for name, src, mode in FILES:
+        for name, src, mode in files:
             add_file(tf, name, read_text(src), mode)
     return buf.getvalue()
 
 
-def make_control_tar(installed_size: int) -> bytes:
+def make_control_tar(installed_size: int, arch: str) -> bytes:
     control = (
         f"Package: {NAME}\n"
         f"Version: {VER}\n"
@@ -99,7 +108,7 @@ def make_control_tar(installed_size: int) -> bytes:
         "Section: net\n"
         "Priority: optional\n"
         "Maintainer: Free World lite\n"
-        f"Architecture: {ARCH}\n"
+        f"Architecture: {arch}\n"
         f"Installed-Size: {installed_size}\n"
         "Description: Free World lite - VLESS/VMess/Shadowsocks transparent proxy with LuCI\n"
     ).encode()
@@ -113,11 +122,26 @@ def make_control_tar(installed_size: int) -> bytes:
 
 
 def main() -> None:
-    OUT.mkdir(parents=True, exist_ok=True)
-    installed_size = sum(os.path.getsize(src) for _, src, _ in FILES)
+    ap = argparse.ArgumentParser(description="Build a Free World lite .ipk package")
+    ap.add_argument("out", nargs="?", default=str(SRC / "dist"),
+                    help="output directory (default: dist/)")
+    ap.add_argument("--arch", default=os.environ.get("PKG_ARCH", DEFAULT_ARCH),
+                    choices=sorted(ARCHES),
+                    help=f"OpenWrt package architecture (default: {DEFAULT_ARCH})")
+    args = ap.parse_args()
 
-    data_tar = make_data_tar()
-    control_tar = make_control_tar(installed_size)
+    out = Path(args.out)
+    arch = args.arch
+    files = package_files(arch)
+    for _, src, _ in files:
+        if not src.is_file():
+            ap.error(f"missing build input {src}; build the {ARCHES[arch]} Go binary first")
+
+    out.mkdir(parents=True, exist_ok=True)
+    installed_size = sum(os.path.getsize(src) for _, src, _ in files)
+
+    data_tar = make_data_tar(files)
+    control_tar = make_control_tar(installed_size, arch)
 
     # Outer container: a gzip tar with the three members OpenWrt's opkg expects.
     outer = io.BytesIO()
@@ -127,7 +151,7 @@ def main() -> None:
         add_file(tf, "control.tar.gz", control_tar, 0o644)
     ipk = outer.getvalue()
 
-    dest = OUT / f"{NAME}_{VER}_{ARCH}.ipk"
+    dest = out / f"{NAME}_{VER}_{arch}.ipk"
     dest.write_bytes(ipk)
 
     print(f"built {dest} ({len(ipk)} bytes)")

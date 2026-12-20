@@ -69,25 +69,36 @@ TAG="v${VERSION%%-*}"
 if [ "$PM" = "apk" ]; then
 	FILE="vless-lite-$VERSION.apk"
 else
-	FILE="vless-lite_${VERSION}_mipsel_24kc.ipk"
-fi
-
-# --- architecture sanity check ------------------------------------------------
-if [ -z "$PKG" ]; then
-	if [ "$PM" = "apk" ]; then
-		ARCH="$(apk --print-arch 2>/dev/null || echo unknown)"
-		case "$ARCH" in
-			mipsel|mipsel_24kc) : ;;
-			*) echo "warning: package is built for mipsel_24kc, router reports '$ARCH'" >&2 ;;
-		esac
+	if [ -n "$PKG" ]; then
+		PKG_ARCH="mipsel_24kc"
 	else
-		ARCHS="$(opkg print-architecture 2>/dev/null || true)"
-		if ! printf '%s\n' "$ARCHS" | grep -q 'mipsel_24kc'; then
-			echo "error: package is built for mipsel_24kc; router supports:" >&2
-			printf '%s\n' "$ARCHS" >&2
+		# Pick the first prebuilt package matching one of the router's
+		# architectures (mediatek/filogic reports aarch64_cortex-a53).
+		PKG_ARCH=""
+		for arch in $(opkg print-architecture 2>/dev/null | awk '{print $2}'); do
+			case "$arch" in
+				mipsel_24kc|aarch64_cortex-a53)
+					PKG_ARCH="$arch"
+					break
+					;;
+			esac
+		done
+		if [ -z "$PKG_ARCH" ]; then
+			echo "error: no package for this router's architectures:" >&2
+			opkg print-architecture >&2 || true
 			exit 1
 		fi
 	fi
+	FILE="vless-lite_${VERSION}_${PKG_ARCH}.ipk"
+fi
+
+# --- architecture sanity check ------------------------------------------------
+if [ -z "$PKG" ] && [ "$PM" = "apk" ]; then
+	ARCH="$(apk --print-arch 2>/dev/null || echo unknown)"
+	case "$ARCH" in
+		mipsel|mipsel_24kc) : ;;
+		*) echo "warning: package is built for mipsel_24kc, router reports '$ARCH'" >&2 ;;
+	esac
 fi
 
 TMP="${TMPDIR:-/tmp}/vless-lite-install.$$"
