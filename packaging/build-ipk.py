@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 SRC = HERE.parent
 
 NAME = "vless-lite"
-VER = "1.11.1-r1"
+VER = "1.11.2-r1"
 MTIME = int(time.time())
 
 # Target architecture -> Go binary built for it (see README build commands).

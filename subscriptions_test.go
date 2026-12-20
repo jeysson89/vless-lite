@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/base64"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -47,6 +50,54 @@ func TestParseSubscriptionBodyDedupesAndRejectsEmpty(t *testing.T) {
 	}
 	if _, err := parseSubscriptionBody([]byte("no links here")); err == nil {
 		t.Fatal("expected error for body without links")
+	}
+}
+
+func TestParseSubscriptionBodyRejectsHTML(t *testing.T) {
+	for _, body := range []string{
+		"<!DOCTYPE html><html><body>login</body></html>",
+		"  <html><head><title>portal</title></head></html>",
+	} {
+		_, err := parseSubscriptionBody([]byte(body))
+		if err == nil || !strings.Contains(err.Error(), "HTML") {
+			t.Errorf("parseSubscriptionBody(%q) error = %v, want HTML error", body, err)
+		}
+	}
+}
+
+func TestFetchSubscriptionBodyAndParse(t *testing.T) {
+	plain := "vless://11111111-1111-1111-1111-111111111111@example.com:443?type=tcp#a\n" +
+		"ss://YWVzLTI1Ni1nY206cGFzcw==@example.org:8388#b\n"
+	enc := base64.StdEncoding.EncodeToString([]byte(plain))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/sub" || r.URL.Query().Get("token") != "abc" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("User-Agent") != subUserAgent {
+			w.Header().Set("Content-Type", "text/html")
+			io.WriteString(w, "<!DOCTYPE html><html>web page</html>")
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain")
+		io.WriteString(w, enc)
+	}))
+	defer srv.Close()
+
+	body, err := fetchSubscriptionBody(srv.URL + "/sub?token=abc")
+	if err != nil {
+		t.Fatalf("fetchSubscriptionBody: %v", err)
+	}
+	links, err := parseSubscriptionBody(body)
+	if err != nil {
+		t.Fatalf("parseSubscriptionBody: %v", err)
+	}
+	if len(links) != 2 {
+		t.Fatalf("got %d links, want 2: %+v", len(links), links)
+	}
+	if _, err := fetchSubscriptionBody(srv.URL + "/missing"); err == nil ||
+		!strings.Contains(err.Error(), "HTTP 404") {
+		t.Fatalf("missing URL error = %v, want HTTP 404", err)
 	}
 }
 

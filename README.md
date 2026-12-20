@@ -7,7 +7,7 @@
 Бинарник: **8.7 МиБ**; пакет `.apk`/`.ipk` — ~3.2 МБ, после установки во flash
 остаётся ~4.6 МБ.
 
-## Возможности (v1.11.1)
+## Возможности (v1.11.2)
 
 ### Туннели и интерфейс
 
@@ -18,14 +18,16 @@
   нескольких туннелей флажками и массовое удаление. Кнопка **Исключить** сразу отключает
   плохой туннель без удаления и без подтверждения; кнопка **Вернуть** снова разрешает его авто-выбор.
 - Подписки на списки `vless://`, `vmess://` и `ss://` (включая base64): добавление, ручное
-  обновление и удаление. У каждой подписки свой интервал автообновления — от «выкл» до 48 часов
+  обновление и удаление. Подписка скачивается напрямую с User-Agent `v2rayNG/1.8.5`, поэтому
+  панели отдают base64-список, а не HTML-страницу; если вместо списка пришёл HTML, показывается
+  понятная ошибка. У каждой подписки свой интервал автообновления — от «выкл» до 48 часов
   (по умолчанию 12 часов). При обновлении заменяются только импортированные подпиской туннели,
   а вручную добавленные и их состояние включения не затрагиваются.
 - Нативная страница LuCI с вкладками **Статус / Туннели / Маршрутизация / Мониторинг / Лог**; iframe не используется. `app.js` раздаётся самой LuCI, а `:8080` отдаёт только API; standalone-страницы нет, корень и любые другие пути возвращают 404.
 - Вкладка «Статус» показывает версию приложения, активный туннель и режим, число туннелей (рабочих/всего) и авто-выбор, адрес сервера с задержкой, SOCKS/REDIRECT, политику DNS и загруженные списки с числом доменов.
 - Старый `/etc/vless.link` поддерживается как fallback, если UCI-секций туннелей ещё нет.
 
-### Безопасность (1.11.1)
+### Безопасность (1.11.2)
 
 - Отдельного пароля API по умолчанию нет: страница открывается только после входа в LuCI.
   При необходимости задайте `webpass` — пароль будет подставлен в страницу автоматически,
@@ -104,7 +106,7 @@ Reality реализован **без uTLS**: собственный миним�
 Учтён padding записей REALITY (нули после content-type). `fp`/`spx` принимаются, но не используются.
 
 - Inbound: SOCKS5 (любой адрес), transparent TCP (nft REDIRECT + SO_ORIGINAL_DST).
-- **Веб-интерфейс на русском** — нативная страница LuCI; демон отдаёт для неё API и `app.js` на `:8080`.
+- **Веб-интерфейс на русском** — нативная страница LuCI; демон отдаёт для неё API на `:8080`, а `app.js` — сама LuCI.
 - **Раздельное туннелирование по спискам** forkop-lists: совпавшие домены идут через туннель, остальное — напрямую.
 - **Три DNS-режима**: DoH для всех запросов, DoH только для доменов из списков или системный DNS OpenWrt без локального прокси.
 - Протокол VLESS реализован с нуля; списки парсятся стандартными `encoding/json` + `regexp`.
@@ -178,9 +180,9 @@ go build -trimpath -ldflags "-s -w" -o vlessclient_arm64 .
 
 | Платформа | Файл | Установка |
 |---|---|---|
-| OpenWrt 24.10, mipsel_24kc (opkg) | [`vless-lite_1.11.1-r1_mipsel_24kc.ipk`](dist/vless-lite_1.11.1-r1_mipsel_24kc.ipk) | `opkg install vless-lite_1.11.1-r1_mipsel_24kc.ipk` |
-| OpenWrt 24.10, aarch64_cortex-a53 (opkg) | [`vless-lite_1.11.1-r1_aarch64_cortex-a53.ipk`](dist/vless-lite_1.11.1-r1_aarch64_cortex-a53.ipk) | `opkg install vless-lite_1.11.1-r1_aarch64_cortex-a53.ipk` |
-| OpenWrt 25, mipsel_24kc (apk) | [`vless-lite-1.11.1-r1.apk`](dist/vless-lite-1.11.1-r1.apk) | `apk add vless-lite-*.apk` |
+| OpenWrt 24.10, mipsel_24kc (opkg) | [`vless-lite_1.11.2-r1_mipsel_24kc.ipk`](dist/vless-lite_1.11.2-r1_mipsel_24kc.ipk) | `opkg install vless-lite_1.11.2-r1_mipsel_24kc.ipk` |
+| OpenWrt 24.10, aarch64_cortex-a53 (opkg) | [`vless-lite_1.11.2-r1_aarch64_cortex-a53.ipk`](dist/vless-lite_1.11.2-r1_aarch64_cortex-a53.ipk) | `opkg install vless-lite_1.11.2-r1_aarch64_cortex-a53.ipk` |
+| OpenWrt 25, mipsel_24kc (apk) | [`vless-lite-1.11.2-r1.apk`](dist/vless-lite-1.11.2-r1.apk) | `apk add vless-lite-*.apk` |
 
 Пакет для OpenWrt 24.10 должен совпадать с архитектурой роутера: `mediatek/filogic`
 (в том числе Xiaomi AX3000T) — это `aarch64_cortex-a53`, а не `mipsel_24kc`.
@@ -193,7 +195,7 @@ go build -trimpath -ldflags "-s -w" -o vlessclient_arm64 .
 ```sh
 mkdir -p /etc/apk/keys
 wget -O /etc/apk/keys/vless-lite.pem \
-  https://raw.githubusercontent.com/jeysson89/vless-lite/v1.11.1/dist/vless-lite.pem
+  https://raw.githubusercontent.com/jeysson89/vless-lite/v1.11.2/dist/vless-lite.pem
 ```
 
 После этого `apk add` и LuCI принимают пакет без `--allow-untrusted`.
@@ -205,7 +207,7 @@ wget -O /etc/apk/keys/vless-lite.pem \
 wget -O - https://raw.githubusercontent.com/jeysson89/vless-lite/main/install.sh | sh
 ```
 
-Параметры установщика: `--version 1.11.1-r1`, `--file /tmp/pkg.apk` (локальный
+Параметры установщика: `--version 1.11.2-r1`, `--file /tmp/pkg.apk` (локальный
 файл), `--uninstall` (удаляет пакет, конфиг `/etc/config/vless` сохраняется).
 
 Пакет содержит демон, `vless-fw`, init-скрипт, пункт меню, ucode-шаблон и
@@ -352,7 +354,7 @@ uci commit vless
 `curl --socks5-hostname 127.0.0.1:1080 https://ifconfig.me/ip`. Для доступа из LAN:
 `uci set vless.main.socks='0.0.0.0:1080'`.
 Страница управления: http://192.168.1.1/cgi-bin/luci/admin/services/Free-World.
-Корень `:8080` больше ничего не отдаёт (404): порт нужен только для API и `app.js`.
+Корень `:8080` больше ничего не отдаёт (404): порт нужен только для API.
 
 Отдельного пароля API по умолчанию нет — доступ уже закрыт логином LuCI. Если нужен
 дополнительный пароль, задайте `webpass`: он подставляется в страницу LuCI автоматически,
@@ -363,8 +365,9 @@ uci commit vless
 ## Нативная страница LuCI (Services → Free World)
 
 Пункт меню открывает полноценную страницу LuCI на ucode-шаблоне, с вкладками статуса,
-туннелей, маршрутизации и журнала. Общий JavaScript интерфейса отдаётся самим демоном
-на `http://<роутер>:8080/app.js`; API доступен на `:8080/api/*` с CORS для вызовов со страницы LuCI.
+туннелей, маршрутизации и журнала. Общий JavaScript интерфейса отдаёт сама LuCI
+(`/luci-static/resources/vless/app.js`), поэтому вкладки работают даже при недоступном API;
+API доступен на `:8080/api/*` с CORS для вызовов со страницы LuCI.
 Отдельной HTML-страницы нет — `:8080` это только бэкенд для LuCI.
 Пакет ставит меню, шаблон, контроллер и init-скрипт сам и сбрасывает кэш LuCI, поэтому
 страница появляется сразу после установки. При ручной установке скопируйте их из

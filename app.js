@@ -37,7 +37,9 @@
 		var ctrl = null, timer = null;
 		if (typeof AbortController !== "undefined") {
 			ctrl = new AbortController();
-			timer = setTimeout(function () { ctrl.abort(); }, 12000);
+			// Subscription add/refresh may download and import dozens of
+			// tunnels (many uci calls), so those callers pass a longer limit.
+			timer = setTimeout(function () { ctrl.abort(); }, opts.timeout || 12000);
 		}
 		function stopTimer() {
 			if (timer) { clearTimeout(timer); timer = null; }
@@ -71,8 +73,10 @@
 		});
 	}
 
-	function post(path, data) {
-		return api(path, { method: "POST", body: new URLSearchParams(data || {}) });
+	function post(path, data, timeout) {
+		var opts = { method: "POST", body: new URLSearchParams(data || {}) };
+		if (timeout) opts.timeout = timeout;
+		return api(path, opts);
 	}
 
 	// ---- tabs -------------------------------------------------------------
@@ -441,7 +445,7 @@
 		var name = $("sub-name");
 		if (!url || !url.value.trim()) { msg("sub-msg", "вставьте ссылку подписки"); return; }
 		msg("sub-msg", "загружаю подписку…");
-		post("/subscriptions/add", { url: url.value.trim(), name: name ? name.value.trim() : "" })
+		post("/subscriptions/add", { url: url.value.trim(), name: name ? name.value.trim() : "" }, 90000)
 			.then(function (r) {
 				if (!r.ok) { msg("sub-msg", "ошибка: " + r.error); return; }
 				if (url) url.value = "";
@@ -454,7 +458,7 @@
 
 	function refreshSubscription(id, name) {
 		msg("sub-msg", "обновляю подписку…");
-		post("/subscriptions/refresh", { id: id }).then(function (r) {
+		post("/subscriptions/refresh", { id: id }, 90000).then(function (r) {
 			if (!r.ok) { msg("sub-msg", "ошибка: " + r.error); return; }
 			msg("sub-msg", "обновлено: туннелей " + (r.count || 0));
 			return Promise.all([loadSubscriptions(), loadTunnels()]);

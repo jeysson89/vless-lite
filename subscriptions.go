@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,7 +11,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"os"
 	"os/exec"
 	"sort"
 	"strconv"
@@ -248,11 +248,17 @@ func anonymousSection(id string) bool {
 // vless://, vmess:// and ss:// links, or that list encoded as one base64 blob.
 func parseSubscriptionBody(b []byte) ([]subLink, error) {
 	text := strings.TrimSpace(strings.TrimPrefix(string(b), "\ufeff"))
+	if looksLikeHTML(text) {
+		return nil, errors.New("subscription returned an HTML page instead of a link list; check the URL/token")
+	}
 	if !strings.Contains(text, "://") {
 		compact := strings.Join(strings.Fields(text), "")
 		if dec, ok := b64decodeAny(compact); ok {
-			text = strings.TrimSpace(string(dec))
+			text = strings.TrimSpace(strings.TrimPrefix(string(dec), "\ufeff"))
 		}
+	}
+	if looksLikeHTML(text) {
+		return nil, errors.New("subscription returned an HTML page instead of a link list; check the URL/token")
 	}
 	if !strings.Contains(text, "://") {
 		return nil, errors.New("subscription has no links")
@@ -289,7 +295,41 @@ func parseSubscriptionBody(b []byte) ([]subLink, error) {
 	return out, nil
 }
 
-func (a *app) fetchSubscription(raw string) ([]subLink, error) {
+func looksLikeHTML(s string) bool {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, "<") {
+		return false
+	}
+	low := strings.ToLower(s[:min(len(s), 256)])
+	return strings.HasPrefix(low, "<!doctype") || strings.HasPrefix(low, "<html") ||
+		strings.HasPrefix(low, "<?xml") || strings.HasPrefix(low, "<!--")
+}
+
+const (
+	// Subscription panels usually choose the response format from the client's
+	// User-Agent: browsers get an HTML page, while v2rayNG gets the base64 list.
+	// Sending a known client UA avoids depending on the router's wget default.
+	subUserAgent    = "v2rayNG/1.8.5"
+	maxSubBodyBytes = 1 << 20
+	subFetchTimeout = 30 * time.Second
+)
+
+var subHTTPClient = &http.Client{
+	Timeout: subFetchTimeout,
+	Transport: &http.Transport{
+		ForceAttemptHTTP2:   true,
+		TLSHandshakeTimeout: 10 * time.Second,
+		IdleConnTimeout:     30 * time.Second,
+	},
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("too many redirects")
+		}
+		return nil
+	},
+}
+
+func fetchSubscriptionBody(raw string) ([]byte, error) {
 	u, err := validSubscriptionURL(raw)
 	if err != nil {
 		return nil, err
@@ -298,30 +338,34 @@ func (a *app) fetchSubscription(raw string) ([]subLink, error) {
 	// configuring; otherwise a fresh install can loop on itself.
 	fwExemptHost(u.Hostname())
 
-	f, err := os.CreateTemp("", "vless-sub-*")
+	ctx, cancel := context.WithTimeout(context.Background(), subFetchTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
 		return nil, err
 	}
-	name := f.Name()
-	f.Close()
-	defer os.Remove(name)
-
-	if err := wgetTo(raw, name); err != nil {
-		return nil, err
-	}
-	fi, err := os.Stat(name)
+	req.Header.Set("User-Agent", subUserAgent)
+	req.Header.Set("Accept", "*/*")
+	resp, err := subHTTPClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("subscription fetch: %w", err)
 	}
-	if fi.Size() > 1<<20 {
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSubBodyBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("subscription read: %w", err)
+	}
+	if len(body) > maxSubBodyBytes {
 		return nil, errors.New("subscription is larger than 1 MiB")
 	}
-	fh, err := os.Open(name)
-	if err != nil {
-		return nil, err
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("subscription HTTP %d", resp.StatusCode)
 	}
-	defer fh.Close()
-	b, err := io.ReadAll(io.LimitReader(fh, 1<<20))
+	return body, nil
+}
+
+func (a *app) fetchSubscription(raw string) ([]subLink, error) {
+	b, err := fetchSubscriptionBody(raw)
 	if err != nil {
 		return nil, err
 	}
