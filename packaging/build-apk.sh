@@ -13,7 +13,7 @@ APK_BIN="${APK_BIN:-$HOME/apkbuild/sbin/apk.static}"
 SIGN_KEY="${APK_SIGN_KEY:-$HOME/.vless-lite/signing.key}"
 SIGN_PUB="$HERE/keys/vless-lite.pem"
 NAME="vless-lite"
-VER="1.11.0-r1"
+VER="1.11.1-r1"
 
 [ -x "$APK_BIN" ] || { echo "error: apk.static not found at $APK_BIN" >&2; exit 1; }
 command -v unshare >/dev/null || { echo "error: unshare not found" >&2; exit 1; }
@@ -34,6 +34,7 @@ mkdir -p "$STAGE/usr/bin" \
          "$STAGE/usr/share/luci/menu.d" \
          "$STAGE/usr/share/ucode/luci/controller/admin" \
          "$STAGE/usr/share/ucode/luci/template/vless" \
+         "$STAGE/www/luci-static/resources/vless" \
          "$STAGE/etc/init.d" \
          "$STAGE/etc/vless/lists"
 
@@ -44,6 +45,7 @@ install -m 0644 "$SRC/openwrt/etc/config/vless"                          "$STAGE
 install -m 0644 "$SRC/openwrt/usr/share/luci/menu.d/vless.json"          "$STAGE/usr/share/luci/menu.d/vless.json"
 install -m 0644 "$SRC/openwrt/usr/share/ucode/luci/controller/admin/vless.uc" "$STAGE/usr/share/ucode/luci/controller/admin/vless.uc"
 install -m 0644 "$SRC/openwrt/usr/share/ucode/luci/template/vless/index.ut"  "$STAGE/usr/share/ucode/luci/template/vless/index.ut"
+install -m 0644 "$SRC/app.js"                                                "$STAGE/www/luci-static/resources/vless/app.js"
 
 # The tree may be checked out on Windows: normalise text files to LF.
 find "$STAGE" -type f ! -name vlessclient -print0 | xargs -0 -r sed -i 's/\r$//'

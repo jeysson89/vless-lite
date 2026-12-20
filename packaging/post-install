@@ -12,10 +12,12 @@ mkdir -p /etc/vless/lists
 
 # A fresh install starts the daemon right away in "off" mode so the LuCI page
 # can reach its API; an upgrade restarts it only when it was already enabled.
+# Run synchronously: a background start from an opkg/LuCI session can be cut
+# short when that session closes, leaving the daemon down until a manual start.
 if [ "$fresh" = "1" ]; then
-	/etc/init.d/vless start >/dev/null 2>&1 &
+	/etc/init.d/vless start >/dev/null 2>&1 || true
 elif [ "$(uci -q get vless.main.enabled)" = "1" ]; then
-	/etc/init.d/vless restart >/dev/null 2>&1 &
+	/etc/init.d/vless restart >/dev/null 2>&1 || true
 fi
 
 # Drop the cached LuCI menu so the new page appears without a reboot.

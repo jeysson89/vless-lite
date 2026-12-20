@@ -282,7 +282,9 @@
 	window.VLESS_API_BASE = 'http://{{ host }}:{{ web }}/api';
 	window.VLESS_WEBPASS = {{ sprintf('%J', pass) }};
 </script>
-<script src="http://{{ host }}:{{ web }}/app.js"></script>
+<!-- Load the UI from LuCI itself: tabs and error messages must work even when
+     the vlessclient API port is down or unreachable from this browser. -->
+<script src="{{ resource }}/vless/app.js"></script>
 
 {% endif %}
 

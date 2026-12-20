@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 SRC = HERE.parent
 
 NAME = "vless-lite"
-VER = "1.11.0-r1"
+VER = "1.11.1-r1"
 MTIME = int(time.time())
 
 # Target architecture -> Go binary built for it (see README build commands).
@@ -43,6 +43,9 @@ def package_files(arch):
          SRC / "openwrt/usr/share/ucode/luci/controller/admin/vless.uc", 0o644),
         ("usr/share/ucode/luci/template/vless/index.ut",
          SRC / "openwrt/usr/share/ucode/luci/template/vless/index.ut", 0o644),
+        # Served by LuCI itself (port 80), not by the daemon, so the page's
+        # tabs keep working even if the API port cannot be reached.
+        ("www/luci-static/resources/vless/app.js", SRC / "app.js", 0o644),
     ]
 
 DIRS = [
@@ -52,6 +55,8 @@ DIRS = [
     "usr/share/ucode", "usr/share/ucode/luci",
     "usr/share/ucode/luci/controller", "usr/share/ucode/luci/controller/admin",
     "usr/share/ucode/luci/template", "usr/share/ucode/luci/template/vless",
+    "www", "www/luci-static", "www/luci-static/resources",
+    "www/luci-static/resources/vless",
 ]
 
 TEXT_SUFFIXES = {".json", ".uc", ".ut", ".config", ".sh", ".js", ".md"}

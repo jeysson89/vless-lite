@@ -32,14 +32,27 @@
 		// normal flow never asks the user for it.
 		var pass = window.VLESS_WEBPASS || sessionStorage.getItem("vless_webpass") || "";
 		if (pass) headers["Authorization"] = "Basic " + btoa("admin:" + pass);
-		return fetch(API + path, {
+		// The API lives on a separate port. A wrong/unreachable host would
+		// otherwise leave every request pending until the browser gives up.
+		var ctrl = null, timer = null;
+		if (typeof AbortController !== "undefined") {
+			ctrl = new AbortController();
+			timer = setTimeout(function () { ctrl.abort(); }, 12000);
+		}
+		function stopTimer() {
+			if (timer) { clearTimeout(timer); timer = null; }
+		}
+		var init = {
 			method: opts.method,
 			body: opts.body,
 			headers: headers,
 			credentials: "same-origin",
 			cache: "no-store"
-		}).then(function (r) {
+		};
+		if (ctrl) init.signal = ctrl.signal;
+		return fetch(API + path, init).then(function (r) {
 			if (r.status === 401 && !retried) {
+				stopTimer();
 				var p = window.prompt("Пароль API (опция vless.main.webpass)");
 				if (p) {
 					sessionStorage.setItem("vless_webpass", p);
@@ -47,6 +60,14 @@
 				}
 			}
 			return r.json().catch(function () { throw new Error("HTTP " + r.status); });
+		}).then(function (v) {
+			stopTimer();
+			return v;
+		}, function (e) {
+			stopTimer();
+			if (e && e.name === "AbortError")
+				throw new Error("таймаут запроса к " + API);
+			throw e;
 		});
 	}
 
@@ -100,6 +121,7 @@
 		} else {
 			h += "<div><b>Списки:</b> не используются в режиме «" + (s.mode === "global" ? "глобальный" : "выключен") + "»</div>";
 		}
+		box.className = "kv";
 		box.innerHTML = h;
 
 		var t = $("ttest");
@@ -110,6 +132,12 @@
 		return api("/status").then(renderStatus).catch(function (e) {
 			var sub = $("sub");
 			if (sub) sub.textContent = "нет связи с демоном: " + e.message;
+			var box = $("st");
+			if (box) {
+				box.className = "kv off";
+				box.textContent = "Сервис vlessclient не отвечает (" + API + "): " + e.message +
+					". Проверьте на роутере: /etc/init.d/vless status и logread -e vless";
+			}
 		});
 	}
 
