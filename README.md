@@ -7,7 +7,7 @@
 Бинарник: **8.7 МиБ**; пакет `.apk`/`.ipk` — ~3.2 МБ, после установки во flash
 остаётся ~4.6 МБ.
 
-## Возможности (v1.11.2)
+## Возможности (v1.11.3)
 
 ### Туннели и интерфейс
 
@@ -23,11 +23,28 @@
   понятная ошибка. У каждой подписки свой интервал автообновления — от «выкл» до 48 часов
   (по умолчанию 12 часов). При обновлении заменяются только импортированные подпиской туннели,
   а вручную добавленные и их состояние включения не затрагиваются.
-- Нативная страница LuCI с вкладками **Статус / Туннели / Маршрутизация / Мониторинг / Лог**; iframe не используется. `app.js` раздаётся самой LuCI, а `:8080` отдаёт только API; standalone-страницы нет, корень и любые другие пути возвращают 404.
+- Нативная страница LuCI с вкладками **Статус / Туннели / Маршрутизация / Мониторинг / Лог**; iframe не используется. `app.js` раздаётся самой LuCI, а браузер обращается к API только через тот же адрес LuCI (same-origin прокси в контроллере, `/cgi-bin/luci/admin/services/Free-World/api/*`); отдельного веб-интерфейса на `:8080` нет, корень и любые другие пути возвращают 404.
 - Вкладка «Статус» показывает версию приложения, активный туннель и режим, число туннелей (рабочих/всего) и авто-выбор, адрес сервера с задержкой, SOCKS/REDIRECT, политику DNS и загруженные списки с числом доменов.
 - Старый `/etc/vless.link` поддерживается как fallback, если UCI-секций туннелей ещё нет.
 
-### Безопасность (1.11.2)
+### Исправления (1.11.3)
+
+- Браузер больше не ходит напрямую на `http://<роутер>:8080/api/*`. Страница LuCI
+  вызывает API по своему же адресу (`/cgi-bin/luci/admin/services/Free-World/api/...`),
+  а ucode-контроллер LuCI пересылает запрос локальному демону через `uclient-fetch`
+  (пакет `uclient-fetch` добавлен в зависимости). Это лечит `Failed to fetch` из-за
+  другого порта/схемы, HTTPS mixed content, firewall между клиентом и `:8080`,
+  а также даёт понятную ошибку, если демон не запущен (с хвостом `logread -e vless`).
+- При недоступном демоне (`502`) показывается причина и подсказка
+  `/etc/init.d/vless status; logread -e vless`, а прямые запросы на `:8080`
+  остаются только как fallback для старого кэша LuCI.
+- Демон больше не завершается при ошибке слушателя SOCKS/redirect/DNS или разборе
+  старого `/etc/vless.link`: веб-API и страница LuCI остаются доступны для
+  диагностики и исправления настроек.
+- Начальные запросы страницы выполняются последовательно, чтобы не плодить
+  несколько процессов ucode на слабом роутере одновременно.
+
+### Безопасность (1.11.3)
 
 - Отдельного пароля API по умолчанию нет: страница открывается только после входа в LuCI.
   При необходимости задайте `webpass` — пароль будет подставлен в страницу автоматически,
@@ -106,7 +123,7 @@ Reality реализован **без uTLS**: собственный миним�
 Учтён padding записей REALITY (нули после content-type). `fp`/`spx` принимаются, но не используются.
 
 - Inbound: SOCKS5 (любой адрес), transparent TCP (nft REDIRECT + SO_ORIGINAL_DST).
-- **Веб-интерфейс на русском** — нативная страница LuCI; демон отдаёт для неё API на `:8080`, а `app.js` — сама LuCI.
+- **Веб-интерфейс на русском** — нативная страница LuCI; браузер работает только с портом LuCI, демон отдаёт API локально на `:8080`.
 - **Раздельное туннелирование по спискам** forkop-lists: совпавшие домены идут через туннель, остальное — напрямую.
 - **Три DNS-режима**: DoH для всех запросов, DoH только для доменов из списков или системный DNS OpenWrt без локального прокси.
 - Протокол VLESS реализован с нуля; списки парсятся стандартными `encoding/json` + `regexp`.
@@ -180,9 +197,9 @@ go build -trimpath -ldflags "-s -w" -o vlessclient_arm64 .
 
 | Платформа | Файл | Установка |
 |---|---|---|
-| OpenWrt 24.10, mipsel_24kc (opkg) | [`vless-lite_1.11.2-r1_mipsel_24kc.ipk`](dist/vless-lite_1.11.2-r1_mipsel_24kc.ipk) | `opkg install vless-lite_1.11.2-r1_mipsel_24kc.ipk` |
-| OpenWrt 24.10, aarch64_cortex-a53 (opkg) | [`vless-lite_1.11.2-r1_aarch64_cortex-a53.ipk`](dist/vless-lite_1.11.2-r1_aarch64_cortex-a53.ipk) | `opkg install vless-lite_1.11.2-r1_aarch64_cortex-a53.ipk` |
-| OpenWrt 25, mipsel_24kc (apk) | [`vless-lite-1.11.2-r1.apk`](dist/vless-lite-1.11.2-r1.apk) | `apk add vless-lite-*.apk` |
+| OpenWrt 24.10, mipsel_24kc (opkg) | [`vless-lite_1.11.3-r1_mipsel_24kc.ipk`](dist/vless-lite_1.11.3-r1_mipsel_24kc.ipk) | `opkg install vless-lite_1.11.3-r1_mipsel_24kc.ipk` |
+| OpenWrt 24.10, aarch64_cortex-a53 (opkg) | [`vless-lite_1.11.3-r1_aarch64_cortex-a53.ipk`](dist/vless-lite_1.11.3-r1_aarch64_cortex-a53.ipk) | `opkg install vless-lite_1.11.3-r1_aarch64_cortex-a53.ipk` |
+| OpenWrt 25, mipsel_24kc (apk) | [`vless-lite-1.11.3-r1.apk`](dist/vless-lite-1.11.3-r1.apk) | `apk add vless-lite-*.apk` |
 
 Пакет для OpenWrt 24.10 должен совпадать с архитектурой роутера: `mediatek/filogic`
 (в том числе Xiaomi AX3000T) — это `aarch64_cortex-a53`, а не `mipsel_24kc`.
@@ -195,7 +212,7 @@ go build -trimpath -ldflags "-s -w" -o vlessclient_arm64 .
 ```sh
 mkdir -p /etc/apk/keys
 wget -O /etc/apk/keys/vless-lite.pem \
-  https://raw.githubusercontent.com/jeysson89/vless-lite/v1.11.2/dist/vless-lite.pem
+  https://raw.githubusercontent.com/jeysson89/vless-lite/v1.11.3/dist/vless-lite.pem
 ```
 
 После этого `apk add` и LuCI принимают пакет без `--allow-untrusted`.
@@ -207,11 +224,14 @@ wget -O /etc/apk/keys/vless-lite.pem \
 wget -O - https://raw.githubusercontent.com/jeysson89/vless-lite/main/install.sh | sh
 ```
 
-Параметры установщика: `--version 1.11.2-r1`, `--file /tmp/pkg.apk` (локальный
+Параметры установщика: `--version 1.11.3-r1`, `--file /tmp/pkg.apk` (локальный
 файл), `--uninstall` (удаляет пакет, конфиг `/etc/config/vless` сохраняется).
 
-Пакет содержит демон, `vless-fw`, init-скрипт, пункт меню, ucode-шаблон и
-`/usr/share/vless/vless.config` (шаблон конфига). Существующий `/etc/config/vless`
+Пакет содержит демон, `vless-fw`, init-скрипт, пункт меню, ucode-шаблон, контроллер
+прокси LuCI и `/usr/share/vless/vless.config` (шаблон конфига). Зависимости:
+`libc, nftables, dnsmasq, luci-base, uclient-fetch` (`uclient-fetch` уже входит в
+базовую поставку OpenWrt 24.10/25.12 и есть в базовых фидах для mipsel и aarch64;
+он используется только прокси-контроллером LuCI). Существующий `/etc/config/vless`
 при установке и обновлении не перезаписывается. На чистой установке он создаётся
 из шаблона с `enabled=1` и `mode=off`: демон сразу поднимает API/UI (страница LuCI
 работает даже без туннелей), а маршрутизацию пользователь включает сам. Пакет
@@ -354,29 +374,45 @@ uci commit vless
 `curl --socks5-hostname 127.0.0.1:1080 https://ifconfig.me/ip`. Для доступа из LAN:
 `uci set vless.main.socks='0.0.0.0:1080'`.
 Страница управления: http://192.168.1.1/cgi-bin/luci/admin/services/Free-World.
-Корень `:8080` больше ничего не отдаёт (404): порт нужен только для API.
+Корень `:8080` больше ничего не отдаёт (404): порт нужен только для локального API.
 
 Отдельного пароля API по умолчанию нет — доступ уже закрыт логином LuCI. Если нужен
-дополнительный пароль, задайте `webpass`: он подставляется в страницу LuCI автоматически,
-и браузер не спрашивает его вручную. Если в `web` указан только порт (`:8080`) или
-`0.0.0.0`, демон слушает LAN-адрес из `network.lan.ipaddr`, а не все интерфейсы; для
-явного адреса используйте `uci set vless.main.web='192.168.1.1:8080'`.
+дополнительный пароль, задайте `webpass`: он подставляется в страницу LuCI автоматически
+и передаётся прокси в заголовке `Authorization`, поэтому браузер не спрашивает его вручную.
+Если в `web` указан только порт (`:8080`) или `0.0.0.0`, демон слушает LAN-адрес из
+`network.lan.ipaddr`, а не все интерфейсы; для явного адреса используйте
+`uci set vless.main.web='192.168.1.1:8080'`.
 
 ## Нативная страница LuCI (Services → Free World)
 
 Пункт меню открывает полноценную страницу LuCI на ucode-шаблоне, с вкладками статуса,
-туннелей, маршрутизации и журнала. Общий JavaScript интерфейса отдаёт сама LuCI
-(`/luci-static/resources/vless/app.js`), поэтому вкладки работают даже при недоступном API;
-API доступен на `:8080/api/*` с CORS для вызовов со страницы LuCI.
-Отдельной HTML-страницы нет — `:8080` это только бэкенд для LuCI.
+туннелей, маршрутизации, мониторинга и журнала. Общий JavaScript интерфейса отдаёт сама
+LuCI (`/luci-static/resources/vless/app.js?v=...`), поэтому вкладки и сообщения об
+ошибках работают даже при недоступном API. Браузер не обращается к `:8080` напрямую:
+все запросы идут на тот же адрес LuCI по пути
+`/cgi-bin/luci/admin/services/Free-World/api/<метод>` (same-origin, с cookie-сессией
+LuCI). ucode-контроллер `luci.controller.admin.vless` проверяет метод и путь по белому
+списку, а затем через `uclient-fetch` пересылает запрос локальному API демона
+(`127.0.0.1`, `[::1]` или LAN-адрес из `vless.main.web`). Таймаут контроллера — 55 с
+(меньше `script_timeout` uhttpd по умолчанию, 60 с), POST-запросы требуют
+same-host `Origin` и проверяются API демона.
+
+Благодаря этому страница работает и по HTTPS (нет mixed content), и через проброс
+портов/обратный прокси, и когда порт `:8080` недоступен с клиента. Если контроллер
+вернул `502` (демон не запущен или не слушает адрес), страница показывает текст
+ошибки, последние строки `logread -e vless` и подсказку
+`/etc/init.d/vless status; logread -e vless`. Прямой адрес `http://<host>:8080/api`
+используется только как разовый fallback для GET-запросов при старом кэше меню LuCI.
+
+Отдельной HTML-страницы нет — `:8080` это только локальный бэкенд для LuCI.
 Пакет ставит меню, шаблон, контроллер и init-скрипт сам и сбрасывает кэш LuCI, поэтому
 страница появляется сразу после установки. При ручной установке скопируйте их из
 `openwrt/` (шаблон — `openwrt/usr/share/ucode/luci/template/vless/index.ut`, меню —
-`openwrt/usr/share/luci/menu.d/vless.json`, init-скрипт — `openwrt/etc/init.d/vless`),
-удалите `/tmp/luci-indexcache*` и выполните `/etc/init.d/vless restart`.
-
-При HTTPS-адресе LuCI браузер блокирует HTTP API как mixed content; откройте LuCI по HTTP
-(либо проксируйте `:8080` через HTTPS-фронтенд).
+`openwrt/usr/share/luci/menu.d/vless.json`, контроллер —
+`openwrt/usr/share/ucode/luci/controller/admin/vless.uc`, init-скрипт —
+`openwrt/etc/init.d/vless`), удалите `/tmp/luci-indexcache*` и выполните
+`/etc/init.d/vless restart`. Убедитесь, что на роутере есть `uclient-fetch`
+(пакет `uclient-fetch`).
 
 > При sysupgrade сохраните файлы из `/usr/share/ucode/luci/template/vless/`,
 > `/usr/share/luci/menu.d/` и `/etc/init.d/vless`.
@@ -394,8 +430,9 @@ API доступен на `:8080/api/*` с CORS для вызовов со ст�
 
 Смена режима перезапускает демон. Перезапуск dnsmasq (нужен только для `split`)
 отложен и не блокирует запуск, поэтому API и страница LuCI возвращаются за
-несколько секунд, а страница сама ждёт ответа и перезагружается вместо
-«Failed to fetch».
+несколько секунд. Запросы страницы идут через same-origin прокси LuCI с таймаутом
+и понятным текстом ошибки (вместо `Failed to fetch`), а прямые запросы на `:8080`
+используются только как fallback для GET.
 
 ## Списки forkop-lists
 

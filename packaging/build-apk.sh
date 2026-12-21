@@ -13,7 +13,7 @@ APK_BIN="${APK_BIN:-$HOME/apkbuild/sbin/apk.static}"
 SIGN_KEY="${APK_SIGN_KEY:-$HOME/.vless-lite/signing.key}"
 SIGN_PUB="$HERE/keys/vless-lite.pem"
 NAME="vless-lite"
-VER="1.11.2-r1"
+VER="1.11.3-r1"
 
 [ -x "$APK_BIN" ] || { echo "error: apk.static not found at $APK_BIN" >&2; exit 1; }
 command -v unshare >/dev/null || { echo "error: unshare not found" >&2; exit 1; }
@@ -60,7 +60,7 @@ chown -R 0:0 "$STAGE"
   -I license:MIT \
   -I origin:"$NAME" \
   -I maintainer:"Free World lite" \
-  -I depends:"libc nftables dnsmasq luci-base" \
+  -I depends:"libc nftables dnsmasq luci-base uclient-fetch" \
   -s post-install:"$BUILD/post-install" \
   -s pre-upgrade:"$BUILD/pre-deinstall" \
   -s post-upgrade:"$BUILD/post-install" \

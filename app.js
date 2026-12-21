@@ -23,17 +23,37 @@
 		});
 	}
 
+	function basicAuth(user, pass) {
+		var s = user + ":" + pass;
+		if (typeof TextEncoder === "undefined") return "Basic " + btoa(s);
+		var bytes = new TextEncoder().encode(s), bin = "";
+		for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+		return "Basic " + btoa(bin);
+	}
+
 	function api(path, opts, retried) {
-		opts = opts || {};
-		var headers = { "Content-Type": "application/x-www-form-urlencoded" };
+		return apiRequest(API, path, opts || {}, false, retried);
+	}
+
+	// apiRequest talks to the LuCI same-origin proxy by default, so the
+	// browser only ever connects to the LuCI port (works over HTTPS, through
+	// port forwards or when the API port is not reachable from the client).
+	// If the proxy route is missing (old LuCI cache) or a GET cannot reach it,
+	// fall back to the direct API port once.
+	function apiRequest(base, path, opts, direct, retried) {
+		var headers = {};
+		if (opts.method === "POST") {
+			// text/plain keeps the body verbatim in LuCI; the proxy forwards it
+			// to vlessclient as application/x-www-form-urlencoded.
+			headers["Content-Type"] = direct ? "application/x-www-form-urlencoded" : "text/plain;charset=UTF-8";
+		}
 		var extra = opts.headers || {};
 		for (var k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) headers[k] = extra[k];
 		// Injected by the LuCI template when a password is configured, so the
 		// normal flow never asks the user for it.
 		var pass = window.VLESS_WEBPASS || sessionStorage.getItem("vless_webpass") || "";
-		if (pass) headers["Authorization"] = "Basic " + btoa("admin:" + pass);
-		// The API lives on a separate port. A wrong/unreachable host would
-		// otherwise leave every request pending until the browser gives up.
+		if (pass) headers["Authorization"] = basicAuth("admin", pass);
+		var url = base + path;
 		var ctrl = null, timer = null;
 		if (typeof AbortController !== "undefined") {
 			ctrl = new AbortController();
@@ -52,14 +72,40 @@
 			cache: "no-store"
 		};
 		if (ctrl) init.signal = ctrl.signal;
-		return fetch(API + path, init).then(function (r) {
+		return fetch(url, init).then(function (r) {
 			if (r.status === 401 && !retried) {
 				stopTimer();
 				var p = window.prompt("Пароль API (опция vless.main.webpass)");
 				if (p) {
+					window.VLESS_WEBPASS = "";
 					sessionStorage.setItem("vless_webpass", p);
-					return api(path, opts, true);
+					return apiRequest(base, path, opts, direct, true);
 				}
+				throw new Error("требуется пароль API (vless.main.webpass)");
+			}
+			// LuCI itself returns HTML for a missing controller action (old menu
+			// cache); only then retry the direct API port, never for JSON errors
+			// returned by vlessclient.
+			var ct = (r.headers.get("content-type") || "").toLowerCase();
+			if (!direct && window.VLESS_API_DIRECT &&
+				(r.status === 405 || r.status === 501 || (r.status === 404 && ct.indexOf("json") < 0))) {
+				stopTimer();
+				return apiRequest(window.VLESS_API_DIRECT, path, opts, true, retried);
+			}
+			if (!r.ok) {
+				return r.text().then(function (t) {
+					var m = "";
+					try {
+						var j = JSON.parse(t);
+						if (j && j.error) m = j.error;
+					} catch (err) {}
+					if (!m) {
+						if (r.status === 401) m = "неверный пароль API (vless.main.webpass)";
+						else if (r.status === 403) m = "нет доступа (возможно, сессия LuCI истекла — обновите страницу)";
+						else m = "HTTP " + r.status;
+					}
+					throw new Error(m);
+				});
 			}
 			return r.json().catch(function () { throw new Error("HTTP " + r.status); });
 		}).then(function (v) {
@@ -68,13 +114,21 @@
 		}, function (e) {
 			stopTimer();
 			if (e && e.name === "AbortError")
-				throw new Error("таймаут запроса к " + API);
+				throw new Error("таймаут запроса к " + url);
+			// A fetch rejection means the browser could not reach the URL.
+			// GETs may retry the direct API port; POSTs are never retried so a
+			// state change cannot be applied twice.
+			if (!direct && window.VLESS_API_DIRECT && (!opts.method || opts.method === "GET") &&
+				e && e.name === "TypeError")
+				return apiRequest(window.VLESS_API_DIRECT, path, opts, true, retried);
+			if (e && e.name === "TypeError")
+				throw new Error("нет связи с " + url + " (" + e.message + ")");
 			throw e;
 		});
 	}
 
 	function post(path, data, timeout) {
-		var opts = { method: "POST", body: new URLSearchParams(data || {}) };
+		var opts = { method: "POST", body: new URLSearchParams(data || {}).toString() };
 		if (timeout) opts.timeout = timeout;
 		return api(path, opts);
 	}
@@ -139,8 +193,7 @@
 			var box = $("st");
 			if (box) {
 				box.className = "kv off";
-				box.textContent = "Сервис vlessclient не отвечает (" + API + "): " + e.message +
-					". Проверьте на роутере: /etc/init.d/vless status и logread -e vless";
+				box.textContent = "Сервис vlessclient не отвечает: " + e.message;
 			}
 		});
 	}
@@ -1150,25 +1203,41 @@
 	}
 
 	// ---- boot -------------------------------------------------------------
+	// LuCI runs each API request as a separate ucode process. Run the initial
+	// and periodic requests one after another so a small router never has to
+	// handle six controller processes at once.
+	function chain(tasks) {
+		return tasks.reduce(function (p, fn) {
+			return p.then(function () { return Promise.resolve().then(fn); });
+		}, Promise.resolve());
+	}
+
 	function boot() {
-		refreshStatus().then(function () {
-			return api("/status").then(fillRouting);
-		}).catch(function () {});
-		loadTunnels();
-		loadSubscriptions();
-		loadSettings();
-		loadLog();
-		loadCustom();
-		loadDevices();
 		restoreFolds();
+		chain([
+			refreshStatus,
+			function () { return api("/status").then(fillRouting).catch(function () {}); },
+			loadTunnels,
+			loadSubscriptions,
+			loadSettings,
+			loadLog,
+			loadCustom,
+			loadDevices
+		]);
 		setInterval(function () {
 			// don't hammer the router when the tab is hidden
 			if (document.hidden) return;
-			refreshStatus();
-			var tun = document.querySelector('[data-pane="tunnels"]');
-			if (tun && tun.style.display !== "none") loadTunnels();
-			var mon = document.querySelector('[data-pane="monitor"]');
-			if (mon && mon.style.display !== "none") loadMonitor();
+			chain([
+				refreshStatus,
+				function () {
+					var tun = document.querySelector('[data-pane="tunnels"]');
+					if (tun && tun.style.display !== "none") return loadTunnels();
+				},
+				function () {
+					var mon = document.querySelector('[data-pane="monitor"]');
+					if (mon && mon.style.display !== "none") return loadMonitor();
+				}
+			]);
 		}, 4000);
 	}
 

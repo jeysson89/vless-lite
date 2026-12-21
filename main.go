@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const version = "1.11.2"
+const version = "1.11.3"
 
 var verbose bool
 var dumpDir string
@@ -646,8 +646,10 @@ func main() {
 
 	go a.mon.run()
 
+	// A malformed tunnel must not take the web UI down: start with whatever
+	// could be parsed so the page stays reachable for diagnostics and repair.
 	if err := a.initTunnels(rawLink); err != nil {
-		log.Fatalf("init tunnels: %v", err)
+		log.Printf("init tunnels: %v (continuing with no tunnels)", err)
 	}
 	if err := a.loadSubscriptionsUCI(); err != nil {
 		log.Printf("subscriptions: %v", err)
@@ -656,48 +658,52 @@ func main() {
 	go a.subLoop()
 	log.Printf("vless-lite %s -> %d tunnels, mode=%s", version, len(a.tunnels), *mode)
 
-	if *socks != "" {
-		ln, err := net.Listen("tcp", *socks)
-		if err != nil {
-			log.Fatalf("socks listen: %v", err)
-		}
-		log.Printf("socks5 on %s", *socks)
-		go func() {
-			for {
-				conn, err := ln.Accept()
-				if err != nil {
-					return
-				}
-				go handleSocks(a, conn, verbose)
-			}
-		}()
-	}
-
-	if *redirect != "" && (*mode == "global" || *mode == "split") {
-		ln, err := listenRedirect(*redirect)
-		if err != nil {
-			log.Fatalf("redirect listen: %v", err)
-		}
-		log.Printf("transparent on %s", *redirect)
-		go func() {
-			for {
-				conn, err := ln.Accept()
-				if err != nil {
-					return
-				}
-				go handleRedirect(a, conn)
-			}
-		}()
-	}
-
 	// Start the web UI first: the LuCI page must come back quickly after a
-	// restart (mode switch), while lists take seconds to parse.
+	// restart (mode switch), while lists take seconds to parse. Listener
+	// failures below are logged instead of exiting so the UI stays available
+	// to show what is wrong even when the tunnel listeners cannot start.
 	if *web != "" {
 		go func() {
 			if err := a.serveWeb(*web, *webpass); err != nil {
 				log.Printf("web: %v", err)
 			}
 		}()
+	}
+
+	if *socks != "" {
+		ln, err := net.Listen("tcp", *socks)
+		if err != nil {
+			log.Printf("socks listen: %v (continuing without SOCKS)", err)
+		} else {
+			log.Printf("socks5 on %s", *socks)
+			go func() {
+				for {
+					conn, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					go handleSocks(a, conn, verbose)
+				}
+			}()
+		}
+	}
+
+	if *redirect != "" && (*mode == "global" || *mode == "split") {
+		ln, err := listenRedirect(*redirect)
+		if err != nil {
+			log.Printf("redirect listen: %v (continuing without transparent redirect)", err)
+		} else {
+			log.Printf("transparent on %s", *redirect)
+			go func() {
+				for {
+					conn, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					go handleRedirect(a, conn)
+				}
+			}()
+		}
 	}
 
 	// Refresh saved subscriptions in the background on every start. A failed
@@ -711,11 +717,14 @@ func main() {
 
 	if *mode == "split" && usesLocalDNS(*dnsMode) {
 		// The local DNS proxy starts immediately; the matcher is filled in the
-		// background and lists start matching within a few seconds.
+		// background and lists start matching within a few seconds. A bind
+		// failure is logged, not fatal: the web UI stays reachable so the
+		// routing mode can be fixed there.
 		if err := a.startDNS(*dns); err != nil {
-			log.Fatalf("dns: %v", err)
+			log.Printf("dns: %v (continuing without local DNS)", err)
+		} else {
+			go a.reloadLists()
 		}
-		go a.reloadLists()
 	}
 
 	// Start background auto-probe

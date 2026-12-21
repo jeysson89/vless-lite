@@ -1,6 +1,6 @@
 {#
-	Free World lite v1.9 — native LuCI page.
-	All data comes from the vlessclient API served on the web port (default 8080).
+	Free World lite v1.11 — native LuCI page.
+	All data comes from the vlessclient API through the same-origin LuCI proxy.
 -#}
 
 {% include('header') %}
@@ -20,20 +20,17 @@
 	let pass = '';
 	try { pass = uci.get('vless', 'main', 'webpass') || ''; } catch (e) {}
 
+	// All API calls go through the same-origin LuCI proxy controller, so the
+	// page works on any LuCI port/scheme (HTTP or HTTPS) and never needs direct
+	// access to the daemon port from the browser. The direct URL is only a
+	// fallback for a stale LuCI menu cache or a missing controller route; it is
+	// not offered on HTTPS pages because browsers block mixed content.
 	let secure = (http.getenv('HTTPS') == 'on');
+	let apiBase = dispatcher.build_url('admin/services/Free-World/api');
+	let apiDirect = secure ? null : ('http://' + host + ':' + web + '/api');
 -%}
 
 <h2 name="content">Free World lite</h2>
-
-{% if (secure): %}
-
-<div class="alert-message warning">
-	LuCI открыт по HTTPS, поэтому браузер блокирует HTTP API на порту {{ web }}.
-	Откройте эту же страницу по HTTP:
-	<a href="http://{{ host }}/cgi-bin/luci/admin/services/Free-World">http://{{ host }}/cgi-bin/luci/admin/services/Free-World</a>
-</div>
-
-{% else %}
 
 <style>
 #vless-app{max-width:none;width:100%}
@@ -279,13 +276,12 @@
 </div>
 
 <script>
-	window.VLESS_API_BASE = 'http://{{ host }}:{{ web }}/api';
+	window.VLESS_API_BASE = {{ sprintf('%J', apiBase) }};
+	window.VLESS_API_DIRECT = {{ apiDirect ? sprintf('%J', apiDirect) : 'null' }};
 	window.VLESS_WEBPASS = {{ sprintf('%J', pass) }};
 </script>
-<!-- Load the UI from LuCI itself: tabs and error messages must work even when
-     the vlessclient API port is down or unreachable from this browser. -->
-<script src="{{ resource }}/vless/app.js"></script>
-
-{% endif %}
+<!-- Load the UI from LuCI itself: tabs and error messages keep working even
+     when the vlessclient daemon port is down or unreachable from the browser. -->
+<script src="{{ resource }}/vless/app.js?v=1.11.3"></script>
 
 {% include('footer') %}

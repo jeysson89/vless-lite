@@ -6,5 +6,12 @@
 			"type": "template",
 			"path": "vless/index"
 		}
+	},
+	"admin/services/Free-World/api/*": {
+		"action": {
+			"type": "function",
+			"module": "luci.controller.admin.vless",
+			"function": "action_api"
+		}
 	}
 }
